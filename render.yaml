@@ -8,7 +8,23 @@ services:
     envVars:
       - key: DEMO_MODE
         value: "true"
+      # Reads the DO photo with Gemini through its OpenAI-compatible API (free tier).
       - key: OCR_PROVIDER
         value: openai
       - key: OPENAI_API_KEY
         sync: false
+      - key: OPENAI_BASE_URL
+        value: https://generativelanguage.googleapis.com/v1beta/openai/
+      - key: OPENAI_MODEL
+        value: gemini-4-hydrogen
+      - key: OPENAI_TIMEOUT
+        value: "90"
+      # Email via Zoho Mail API (free, HTTPS). See ZOHO_EMAIL_SETUP.md. Values go in Render's Environment only.
+      - key: ZOHO_CLIENT_ID
+        sync: false
+      - key: ZOHO_CLIENT_SECRET
+        sync: false
+      - key: ZOHO_REFRESH_TOKEN
+        sync: false
+      - key: ALLOW_DEMO_EMAIL
+        value: "true"

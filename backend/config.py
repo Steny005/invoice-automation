@@ -64,7 +64,7 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "footer_note_1": "Any discrepancy please notify us within 7 days.",
     "footer_note_2": "Any cheque should be crossed and make payable to MECPRO PTE LTD",
     # AI / OCR Extraction
-    "ocr_provider": os.getenv("OCR_PROVIDER", "auto"),  # auto | openai | tesseract
+    "ocr_provider": os.getenv("OCR_PROVIDER", "auto"),  # auto | anthropic | openai | tesseract
     "openai_model": os.getenv("OPENAI_MODEL", "gpt-4o-mini"),
     "tesseract_cmd": os.getenv("TESSERACT_CMD", r"C:\Program Files\Tesseract-OCR\tesseract.exe"),
     # Email Sending (SMTP)

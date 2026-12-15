@@ -23,7 +23,7 @@ DO photo/PDF ─► Extract (Vision LLM, Tesseract fallback) ─► Review desk 
 |---|---|---|
 | Desktop launcher | `app.py`, `start_desktop.bat` | Starts the API and opens Edge/Chrome in app mode |
 | API | `backend/main.py` (FastAPI) | Upload, list, edit, approve, reject, PDF, email, settings |
-| Extraction | `backend/extractor.py` | OpenAI vision → JSON; Tesseract + heuristics fallback; fills customer/price from memory |
+| Extraction | `backend/extractor.py` | Claude (Anthropic) or OpenAI/Gemini vision → JSON; Tesseract + heuristics fallback; fills customer/price from memory |
 | Data | `backend/database.py` | SQLite locally, Postgres when `DATABASE_URL` is set (Vercel/Neon) |
 | Files | `backend/blob_storage.py` | Local disk; Vercel Blob in production |
 | Invoice | `backend/pdf_generator.py`, `backend/qr_gen.py` | Pure-Python vector PDF + PayNow SGQR |
@@ -39,13 +39,12 @@ copy .env.example .env    &  rem fill in OPENAI_API_KEY and SMTP_PASSWORD
 start_desktop.bat
 ```
 
-Email from contact@cristus.sg: in Zoho Mail create an **app-specific password**
-(Settings → Security → App Passwords) and put it in `SMTP_PASSWORD`. Host
-`smtp.zoho.com`, port `465`.
+Email from contact@cristus.sg: see **ZOHO_EMAIL_SETUP.md** (Zoho Mail API, free, no
+password). SMTP (`SMTP_PASSWORD`, host `smtp.zoho.com`, port `465`) is the fallback.
 
 ## Deploy
 
-* **Render**: `render.yaml` is ready. Set `OPENAI_API_KEY` (and `SMTP_PASSWORD` with `DEMO_MODE=false` to send email).
+* **Render (free demo)**: `render.yaml` deploys the `Dockerfile`, which installs Tesseract, so DOs are read with no API key (`OCR_PROVIDER=tesseract`). Works best on straight, sharp photos. For better reading of phone photos set `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` and change `OCR_PROVIDER` to `auto`. Email needs `SMTP_PASSWORD`, `DEMO_MODE=false` and a paid Render instance (the free plan blocks SMTP).
 * **Vercel**: connect a Postgres (Neon) database and a Blob store; set `OPENAI_API_KEY`.
 
 ## Tests

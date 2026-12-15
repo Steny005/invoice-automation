@@ -17,6 +17,7 @@ from . import database as db
 from .blob_storage import put_bytes as put_blob_bytes
 from .config import IS_VERCEL, OUTBOX_DIR, UPLOAD_DIR
 from .extractor import extract_delivery_order
+from . import zoho_mail
 
 
 def _decode_hdr(val: str | None) -> str:
@@ -87,6 +88,17 @@ def send_invoice_email(
         eml_path = OUTBOX_DIR / eml_name
         eml_path.write_bytes(msg.as_bytes())
 
+    # 1. Zoho Mail API over HTTPS (works on free plans and hosts that block SMTP)
+    if zoho_mail.configured() and "@" in to_addr:
+        try:
+            zoho_mail.send_mail(from_email, to_addr, subj, plain_body, pdf_path)
+            db.log_email(order_id=order["id"], recipient=to_addr, subject=subj, status="sent", eml_path=str(eml_path), pdf_path=str(pdf_path))
+            return {"sent": True, "status": "sent", "message": f"Invoice emailed to {to_addr} (Zoho API)", "eml_path": str(eml_path), "recipient": to_addr}
+        except Exception as exc:
+            db.log_email(order_id=order["id"], recipient=to_addr, subject=subj, status="failed", error_message=str(exc), eml_path=str(eml_path), pdf_path=str(pdf_path))
+            return {"sent": False, "status": "failed", "message": f"Zoho API send failed: {str(exc)[:300]}", "eml_path": str(eml_path), "recipient": to_addr}
+
+    # 2. SMTP
     smtp_host = (settings.get("smtp_host") or "").strip()
     smtp_user = (settings.get("smtp_user") or "").strip()
     smtp_pass = (settings.get("smtp_password") or "").strip()

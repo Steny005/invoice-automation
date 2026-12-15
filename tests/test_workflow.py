@@ -77,7 +77,8 @@ def run_tests() -> None:
     print(f"[2] Edited order id={oid1}: subtotal={o2['subtotal']}, gst={o2['gst_amount']}, total={o2['total_amount']}")
 
     # 4. Approve -> Generate Tax Invoice PDF + Draft/Send Email
-    r3 = client.post(f"/api/orders/{oid1}/approve", json={"send_email": True})
+    demo = bool(client.get("/api/health").json().get("demo_mode"))
+    r3 = client.post(f"/api/orders/{oid1}/approve", json={"send_email": not demo})
     assert r3.status_code == 200, r3.text
     res3 = r3.json()
     print(

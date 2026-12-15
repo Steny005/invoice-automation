@@ -132,6 +132,37 @@ def _extract_with_openai(img: Image.Image, settings: dict[str, str]) -> dict[str
     return parsed
 
 
+def _extract_with_anthropic(img: Image.Image, settings: dict[str, str]) -> dict[str, Any]:
+    """Read the DO with Claude (Anthropic API). Needs ANTHROPIC_API_KEY."""
+    import anthropic
+
+    api_key = os.getenv("ANTHROPIC_API_KEY", "").strip()
+    if not api_key:
+        raise RuntimeError("ANTHROPIC_API_KEY not configured")
+
+    b64 = _pil_to_base64_jpeg(img)
+    model = os.getenv("ANTHROPIC_MODEL", "claude-haiku-5-5")
+    client = anthropic.Anthropic(api_key=api_key, timeout=float(os.getenv("OPENAI_TIMEOUT", "90")))
+    resp = client.messages.create(
+        model=model,
+        max_tokens=2048,
+        messages=[
+            {
+                "role": "user",
+                "content": [
+                    {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": b64}},
+                    {"type": "text", "text": EXTRACTION_PROMPT},
+                ],
+            }
+        ],
+    )
+    text = "".join(block.text for block in resp.content if getattr(block, "type", "") == "text")
+    start, end = text.find("{"), text.rfind("}")
+    parsed = json.loads(text[start : end + 1] if start >= 0 else text)
+    parsed["extraction_engine"] = f"anthropic:{model}"
+    return parsed
+
+
 def _score_ocr_text(text: str) -> int:
     upper = text.upper()
     keywords = [
@@ -153,6 +184,16 @@ def _score_ocr_text(text: str) -> int:
     # Prefer outputs with readable alphanumeric density
     alnum = sum(c.isalnum() for c in text)
     return score + min(alnum // 15, 30)
+
+
+def tesseract_available(settings: dict[str, str] | None = None) -> bool:
+    """True if a Tesseract binary can be found (configured path, or on PATH)."""
+    import shutil
+
+    cmd = (settings or {}).get("tesseract_cmd") or os.getenv("TESSERACT_CMD", "")
+    if cmd and Path(cmd).exists():
+        return True
+    return bool(shutil.which("tesseract"))
 
 
 def _auto_rotate_tesseract(img: Image.Image, tesseract_cmd: str) -> tuple[int, str]:
@@ -483,13 +524,19 @@ def extract_delivery_order(file_path: Path) -> dict[str, Any]:
     result: dict[str, Any] | None = None
     last_error = ""
 
-    if provider in ("auto", "openai") and os.getenv("OPENAI_API_KEY"):
+    if provider in ("auto", "anthropic", "claude") and os.getenv("ANTHROPIC_API_KEY"):
+        try:
+            result = _extract_with_anthropic(img, settings)
+        except Exception as exc:
+            last_error = str(exc)
+
+    if result is None and provider in ("auto", "openai") and os.getenv("OPENAI_API_KEY"):
         try:
             result = _extract_with_openai(img, settings)
         except Exception as exc:
             last_error = str(exc)
 
-    if (IS_VERCEL or DEMO_MODE) and result is None:
+    if (IS_VERCEL or DEMO_MODE) and result is None and not tesseract_available(settings):
         detail = last_error or "Vision OCR did not return an extraction."
         raise RuntimeError(f"Serverless Vision OCR failed: {detail[:200]}")
 

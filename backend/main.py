@@ -18,7 +18,7 @@ from . import database as db
 from .blob_storage import get_bytes as get_blob_bytes, put_bytes as put_blob_bytes
 from .config import DATABASE_URL, DEMO_MODE, FRONTEND_DIR, INVOICE_DIR, IS_VERCEL, SAMPLES_DIR, UPLOAD_DIR
 from .email_service import poll_imap_inbox, send_invoice_email
-from .extractor import extract_delivery_order
+from .extractor import extract_delivery_order, tesseract_available
 from .models import (
     ApproveRequest,
     CustomerIn,
@@ -71,10 +71,11 @@ def create_invoice_file(order: dict[str, Any], settings: dict[str, str]) -> tupl
 
 
 def require_serverless_ocr() -> None:
-    if (IS_VERCEL or DEMO_MODE) and not os.getenv("OPENAI_API_KEY", "").strip():
+    has_key = os.getenv("OPENAI_API_KEY", "").strip() or os.getenv("ANTHROPIC_API_KEY", "").strip()
+    if (IS_VERCEL or DEMO_MODE) and not has_key and not tesseract_available():
         raise HTTPException(
             status_code=503,
-            detail="Set OPENAI_API_KEY in the hosting provider's Environment Variables to enable OCR.",
+            detail="No OCR available: install Tesseract or set ANTHROPIC_API_KEY / OPENAI_API_KEY in the hosting provider's Environment Variables.",
         )
 
 
@@ -90,7 +91,7 @@ def require_serverless_blob() -> None:
 
 
 def block_demo_email() -> None:
-    if DEMO_MODE:
+    if DEMO_MODE and not os.getenv("ALLOW_DEMO_EMAIL", "").lower() == "true":
         raise HTTPException(status_code=403, detail="Email sending is disabled in the public demo.")
 
 
