@@ -1,14 +1,30 @@
 services:
   - type: web
-    name: orderdesk-demo
+    name: orderdesk
     runtime: python
-    plan: free
+    plan: starter            # paid plan needed: free plan blocks email (SMTP)
     buildCommand: pip install -r requirements.txt
     startCommand: uvicorn backend.main:app --host 0.0.0.0 --port $PORT
     envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.8"
       - key: DEMO_MODE
-        value: "true"
+        value: "false"
       - key: OCR_PROVIDER
         value: openai
       - key: OPENAI_API_KEY
-        sync: false
+        sync: false          # Render asks you for this
+      - key: DATABASE_URL
+        sync: false          # Neon connection string
+      - key: SMTP_PASSWORD
+        sync: false          # Zoho app password for contact@cristus.sg
+      - key: SMTP_HOST
+        value: smtp.zoho.com
+      - key: SMTP_PORT
+        value: "465"
+      - key: SMTP_USER
+        value: contact@cristus.sg
+      - key: SMTP_FROM_EMAIL
+        value: contact@cristus.sg
+      - key: SMTP_FROM_NAME
+        value: MECPRO PTE LTD Billing
