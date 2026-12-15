@@ -71,7 +71,11 @@ def create_invoice_file(order: dict[str, Any], settings: dict[str, str]) -> tupl
 
 
 def require_serverless_ocr() -> None:
-    has_key = os.getenv("OPENAI_API_KEY", "").strip() or os.getenv("ANTHROPIC_API_KEY", "").strip()
+    has_key = (
+        os.getenv("OPENAI_API_KEY", "").strip()
+        or os.getenv("ANTHROPIC_API_KEY", "").strip()
+        or os.getenv("OCRSPACE_API_KEY", "").strip()
+    )
     if (IS_VERCEL or DEMO_MODE) and not has_key and not tesseract_available():
         raise HTTPException(
             status_code=503,

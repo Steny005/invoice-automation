@@ -23,7 +23,7 @@ DO photo/PDF ─► Extract (Vision LLM, Tesseract fallback) ─► Review desk 
 |---|---|---|
 | Desktop launcher | `app.py`, `start_desktop.bat` | Starts the API and opens Edge/Chrome in app mode |
 | API | `backend/main.py` (FastAPI) | Upload, list, edit, approve, reject, PDF, email, settings |
-| Extraction | `backend/extractor.py` | Claude (Anthropic) or OpenAI/Gemini vision → JSON; Tesseract + heuristics fallback; fills customer/price from memory |
+| Extraction | `backend/extractor.py` | Vision model (Gemini/OpenAI/Claude, with retry + fallback model) → JSON; or OCR.space text + Groq; Tesseract + rules as last resort; fills customer/price from memory |
 | Data | `backend/database.py` | SQLite locally, Postgres when `DATABASE_URL` is set (Vercel/Neon) |
 | Files | `backend/blob_storage.py` | Local disk; Vercel Blob in production |
 | Invoice | `backend/pdf_generator.py`, `backend/qr_gen.py` | Pure-Python vector PDF + PayNow SGQR |

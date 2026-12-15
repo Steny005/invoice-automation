@@ -5,6 +5,8 @@ import io
 import json
 import os
 import re
+import time
+import uuid
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -85,7 +87,9 @@ def _load_document_image(file_path: Path) -> tuple[Image.Image, str]:
     return img, ""
 
 
-def _pil_to_base64_jpeg(img: Image.Image, max_dim: int = 1800) -> str:
+def _pil_to_base64_jpeg(img: Image.Image, max_dim: int | None = None) -> str:
+    if max_dim is None:
+        max_dim = int(os.getenv("OCR_IMAGE_MAX_PX", "1280"))
     copy = img.copy()
     if copy.mode != "RGB":
         copy = copy.convert("RGB")
@@ -94,7 +98,7 @@ def _pil_to_base64_jpeg(img: Image.Image, max_dim: int = 1800) -> str:
         scale = max_dim / float(max(w, h))
         copy = copy.resize((int(w * scale), int(h * scale)), Image.Resampling.LANCZOS)
     buf = io.BytesIO()
-    copy.save(buf, format="JPEG", quality=90)
+    copy.save(buf, format="JPEG", quality=int(os.getenv("OCR_IMAGE_QUALITY", "80")))
     return base64.b64encode(buf.getvalue()).decode("ascii")
 
 
@@ -106,29 +110,155 @@ def _extract_with_openai(img: Image.Image, settings: dict[str, str]) -> dict[str
         raise RuntimeError("OPENAI_API_KEY not configured")
 
     b64 = _pil_to_base64_jpeg(img)
-    client = OpenAI(api_key=api_key, timeout=float(os.getenv("OPENAI_TIMEOUT", "90")))
+    client = OpenAI(api_key=api_key, timeout=float(os.getenv("OPENAI_TIMEOUT", "90")), max_retries=0)
     model = settings.get("openai_model") or "gpt-4o-mini"
+    # Models to try in order: the main one, then any comma-separated fallbacks
+    # (e.g. OPENAI_FALLBACK_MODELS=gemini-3.1-flash-lite). Each is tried twice
+    # with a short pause, so a busy free-tier model does not stall the demo.
+    fallbacks = [m.strip() for m in os.getenv("OPENAI_FALLBACK_MODELS", "").split(",") if m.strip()]
+    retry_wait = float(os.getenv("OCR_RETRY_SECONDS", "4"))
+    messages = [
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": EXTRACTION_PROMPT},
+                {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}", "detail": "high"}},
+            ],
+        }
+    ]
+    last_exc: Exception | None = None
+    for candidate in [model] + [m for m in fallbacks if m != model]:
+        for attempt in range(2):
+            try:
+                resp = client.chat.completions.create(
+                    model=candidate, temperature=0.0, response_format={"type": "json_object"}, messages=messages
+                )
+                content = resp.choices[0].message.content or "{}"
+                parsed = _parse_json_text(content)
+                parsed["extraction_engine"] = f"openai:{candidate}"
+                return parsed
+            except Exception as exc:  # 429 / 503 / timeout / 404 for a bad model name
+                last_exc = exc
+                status = getattr(exc, "status_code", None)
+                if status == 404:
+                    break  # model name unknown: no point retrying it
+                if attempt == 0:
+                    time.sleep(retry_wait)
+    raise RuntimeError(str(last_exc) if last_exc else "Vision model gave no answer")
 
+
+def _parse_json_text(text: str) -> dict[str, Any]:
+    """Parse JSON from a model reply, tolerating text or code fences around it."""
+    text = str(text or "").strip()
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        start, end = text.find("{"), text.rfind("}")
+        if start < 0 or end <= start:
+            raise
+        return json.loads(text[start : end + 1])
+
+
+def _ocr_space_text(img: Image.Image) -> str:
+    """OCR.space free API: photo -> plain text (table mode keeps rows in order)."""
+    import urllib.request
+
+    api_key = os.getenv("OCRSPACE_API_KEY", "").strip()
+    if not api_key:
+        raise RuntimeError("OCRSPACE_API_KEY not configured")
+    # Free plan: 1 MB per file. Keep the image comfortably under that.
+    b64 = _pil_to_base64_jpeg(img, max_dim=int(os.getenv("OCRSPACE_MAX_PX", "1600")))
+    while len(b64) > 1_000_000:
+        b64 = _pil_to_base64_jpeg(img, max_dim=int(len(b64) ** 0.5 * 0.8))
+    fields = {
+        "base64Image": "data:image/jpeg;base64," + b64,
+        "language": "eng",
+        "isTable": "true",
+        "detectOrientation": "true",
+        "scale": "true",
+        "OCREngine": os.getenv("OCRSPACE_ENGINE", "2"),
+    }
+    boundary = "----orderdesk" + uuid.uuid4().hex
+    body = b""
+    for k, v in fields.items():
+        body += f"--{boundary}\r\nContent-Disposition: form-data; name=\"{k}\"\r\n\r\n{v}\r\n".encode()
+    body += f"--{boundary}--\r\n".encode()
+    req = urllib.request.Request(
+        os.getenv("OCRSPACE_URL", "https://api.ocr.space/parse/image"),
+        data=body,
+        method="POST",
+        headers={"apikey": api_key, "Content-Type": f"multipart/form-data; boundary={boundary}"},
+    )
+    with urllib.request.urlopen(req, timeout=float(os.getenv("OPENAI_TIMEOUT", "90"))) as resp:
+        res = json.loads(resp.read().decode("utf-8"))
+    if res.get("IsErroredOnProcessing"):
+        msg = res.get("ErrorMessage") or res.get("ErrorDetails") or res
+        raise RuntimeError(f"OCR.space: {msg if isinstance(msg, str) else ' '.join(map(str, msg))}")
+    text = "\n".join((r.get("ParsedText") or "") for r in res.get("ParsedResults") or [])
+    if not text.strip():
+        raise RuntimeError("OCR.space returned no text")
+    return text
+
+
+TEXT_PROMPT = """You are an expert at reading Delivery Orders (DO) / Sales Orders from Singapore.
+Below is the OCR text of one DO (table rows are kept in order; OCR may have small errors such as 0/O, 1/l).
+Return ONLY a JSON object with exactly this structure:
+{
+  "do_no": "", "po_no": "", "order_date": "", "terms": "",
+  "customer_name": "", "customer_address": "", "customer_attn": "", "customer_email": "",
+  "gst_rate": 9.0, "confidence": 0.9,
+  "line_items": [{"item_no": "1", "qty": 1, "unit": "", "description": "", "rate": 0.0, "amount": 0.0}]
+}
+Rules:
+- customer_* is the company the goods were delivered to (NOT the supplier in the letterhead, e.g. the issuing company whose Tel/GST Reg No appear at the top).
+- customer_address: address lines joined with "\\n". customer_attn: the name after "Attn :" without the prefix.
+- do_no: the DO / SO number only. order_date exactly as printed (e.g. 10.12.2026). terms as printed (e.g. C.O.D); fix obvious OCR slips like "C.0.D" -> "C.O.D".
+- line_items: every item row; keep multi-line descriptions joined with "\\n"; drop stamps and lone words like "GST".
+- qty must be a number. rate and amount only if printed, else 0.0. Use "" for anything missing.
+- Return ONLY JSON, no commentary."""
+
+
+def _extract_with_text_llm(text: str, settings: dict[str, str]) -> dict[str, Any]:
+    """Turn OCR text into the DO JSON using a (cheap, fast) text model via an OpenAI-compatible API.
+    Defaults to Groq if GROQ_API_KEY is set, otherwise the OPENAI_* settings (Gemini/OpenAI)."""
+    from openai import OpenAI
+
+    if os.getenv("GROQ_API_KEY", "").strip():
+        client = OpenAI(
+            api_key=os.getenv("GROQ_API_KEY").strip(),
+            base_url=os.getenv("GROQ_BASE_URL", "https://api.groq.com/openai/v1"),
+            timeout=float(os.getenv("OPENAI_TIMEOUT", "90")),
+        )
+        model = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile")
+        engine = f"ocrspace+groq:{model}"
+    else:
+        api_key = os.getenv("OPENAI_API_KEY", "").strip()
+        if not api_key:
+            raise RuntimeError("Set GROQ_API_KEY or OPENAI_API_KEY to structure the OCR text")
+        client = OpenAI(api_key=api_key, timeout=float(os.getenv("OPENAI_TIMEOUT", "90")))
+        model = os.getenv("TEXT_MODEL") or settings.get("openai_model") or "gpt-4o-mini"
+        engine = f"ocrspace+openai:{model}"
     resp = client.chat.completions.create(
         model=model,
         temperature=0.0,
-        response_format={"type": "json_object"},
-        messages=[
-            {
-                "role": "user",
-                "content": [
-                    {"type": "text", "text": EXTRACTION_PROMPT},
-                    {
-                        "type": "image_url",
-                        "image_url": {"url": f"data:image/jpeg;base64,{b64}", "detail": "high"},
-                    },
-                ],
-            }
-        ],
+        messages=[{"role": "user", "content": TEXT_PROMPT + "\n\nOCR TEXT:\n" + text[:12000]}],
     )
-    content = resp.choices[0].message.content or "{}"
-    parsed = json.loads(content)
-    parsed["extraction_engine"] = f"openai:{model}"
+    parsed = _parse_json_text(resp.choices[0].message.content or "{}")
+    parsed["extraction_engine"] = engine
+    return parsed
+
+
+def _extract_with_ocr_space(img: Image.Image, settings: dict[str, str]) -> dict[str, Any]:
+    text = _ocr_space_text(img)
+    try:
+        parsed = _extract_with_text_llm(text, settings)
+    except Exception as exc:
+        # No text model available or it failed: fall back to the rule-based parser.
+        parsed = _parse_ocr_text_heuristic(text, settings)
+        parsed["extraction_engine"] = "ocrspace+rules"
+        parsed["notes"] = f"Text model unavailable ({str(exc)[:100]}); rule-based parsing used"
+    parsed["raw_ocr_text"] = text
+    parsed.setdefault("rotation_deg", 0)
     return parsed
 
 
@@ -535,6 +665,16 @@ def extract_delivery_order(file_path: Path) -> dict[str, Any]:
             result = _extract_with_openai(img, settings)
         except Exception as exc:
             last_error = str(exc)
+
+    # OCR.space (free) + text model: used when chosen, or as a fallback when the vision model failed.
+    if result is None and provider in ("auto", "openai", "ocrspace") and os.getenv("OCRSPACE_API_KEY"):
+        try:
+            result = _extract_with_ocr_space(img, settings)
+            if last_error:
+                result["notes"] = f"Vision model failed ({last_error[:100]}); OCR.space used"
+        except Exception as exc:
+            last_error = f"{last_error}; " if last_error else ""
+            last_error += str(exc)
 
     if (IS_VERCEL or DEMO_MODE) and result is None and not tesseract_available(settings):
         detail = last_error or "Vision OCR did not return an extraction."

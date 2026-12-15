@@ -8,18 +8,29 @@ services:
     envVars:
       - key: DEMO_MODE
         value: "true"
-      # Reads the DO photo with Gemini through its OpenAI-compatible API (free tier).
       - key: OCR_PROVIDER
-        value: openai
+        value: auto
+      # 1) Gemini vision (free tier) through its OpenAI-compatible API. Tried first, twice, then the fallback model.
       - key: OPENAI_API_KEY
         sync: false
       - key: OPENAI_BASE_URL
         value: https://generativelanguage.googleapis.com/v1beta/openai/
       - key: OPENAI_MODEL
-        value: gemini-4-hydrogen
+        value: gemini-3.8-flash
+      - key: OPENAI_FALLBACK_MODELS
+        value: gemini-3.1-flash-lite
       - key: OPENAI_TIMEOUT
-        value: "90"
-      # Email via Zoho Mail API (free, HTTPS). See ZOHO_EMAIL_SETUP.md. Values go in Render's Environment only.
+        value: "60"
+      - key: OCR_IMAGE_MAX_PX
+        value: "1280"
+      # 2) If Gemini is overloaded: OCR.space (free, ocr.space/ocrapi) reads the text, Groq (free, console.groq.com) structures it.
+      - key: OCRSPACE_API_KEY
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
+      - key: GROQ_MODEL
+        value: llama-3.3-70b-versatile
+      # Email via Zoho Mail API (free, HTTPS). See ZOHO_EMAIL_SETUP.md
       - key: ZOHO_CLIENT_ID
         sync: false
       - key: ZOHO_CLIENT_SECRET
