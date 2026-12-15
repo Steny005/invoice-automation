@@ -106,7 +106,7 @@ def _extract_with_openai(img: Image.Image, settings: dict[str, str]) -> dict[str
         raise RuntimeError("OPENAI_API_KEY not configured")
 
     b64 = _pil_to_base64_jpeg(img)
-    client = OpenAI(api_key=api_key, timeout=25.0)
+   client = OpenAI(api_key=api_key, timeout=float(os.getenv("OPENAI_TIMEOUT", "90")))
     model = settings.get("openai_model") or "gpt-4o-mini"
 
     resp = client.chat.completions.create(
