@@ -10,7 +10,8 @@ services:
         value: "true"
       - key: OCR_PROVIDER
         value: auto
-      # 1) Gemini vision (free tier) through its OpenAI-compatible API. Tried first, twice, then the fallback model.
+      # Order in "auto": OCR.space text + one Groq call (fast, ~3-6 s) first; Gemini vision only if OCR.space fails.
+      # 1) Gemini vision (free tier) through its OpenAI-compatible API, used as the backup reader.
       - key: OPENAI_API_KEY
         sync: false
       - key: OPENAI_BASE_URL
@@ -23,7 +24,7 @@ services:
         value: "60"
       - key: OCR_IMAGE_MAX_PX
         value: "1280"
-      # 2) If Gemini is overloaded: OCR.space (free, ocr.space/ocrapi) reads the text, Groq (free, console.groq.com) structures it.
+      # 2) Main reader: OCR.space (free, ocr.space/ocrapi) reads the photo to text, Groq (free, console.groq.com) structures it.
       - key: OCRSPACE_API_KEY
         sync: false
       - key: GROQ_API_KEY

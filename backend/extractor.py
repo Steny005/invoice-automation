@@ -593,7 +593,18 @@ def _compute_due_date(order_date: str, terms: str) -> str:
     return order_date
 
 
+def _strip_prefix(value: Any, *prefixes: str) -> str:
+    """'PO-88412' -> '88412', 'DO No: 25298' -> '25298'. The UI adds the prefix back for display."""
+    v = str(value or "").strip()
+    for pre in prefixes:
+        # prefix must be followed by "No", "#", a separator or a space (so "DOC-77" is left alone)
+        v = re.sub(rf"^\s*{pre}\.?(?:\s*No\.?|\s*#|\s*[:\-]|\s+)\s*[:\-#\s]*", "", v, flags=re.IGNORECASE)
+    return v.strip()
+
+
 def _enrich_with_directory_and_rates(data: dict[str, Any], settings: dict[str, str]) -> dict[str, Any]:
+    data["do_no"] = _strip_prefix(data.get("do_no"), "DO", "D\\.O", "SO", "S\\.O")
+    data["po_no"] = _strip_prefix(data.get("po_no"), "PO", "P\\.O")
     customers = db.list_customers()
     rates = db.list_rate_card()
 
@@ -646,7 +657,7 @@ def _enrich_with_directory_and_rates(data: dict[str, Any], settings: dict[str, s
 
 
 def extract_delivery_order(file_path: Path) -> dict[str, Any]:
-    """Extract DO/SO fields using Vision LLM (primary) with Tesseract/PDF fallback."""
+    """Extract DO/SO fields: PDF text -> OCR.space + text model -> vision model -> Tesseract, whichever is set up."""
     settings = db.get_settings()
     provider = (settings.get("ocr_provider") or "auto").lower()
     img, embedded_text = _load_document_image(file_path)
@@ -654,27 +665,49 @@ def extract_delivery_order(file_path: Path) -> dict[str, Any]:
     result: dict[str, Any] | None = None
     last_error = ""
 
-    if provider in ("auto", "anthropic", "claude") and os.getenv("ANTHROPIC_API_KEY"):
+    # A software-made PDF already carries its text: structure it directly, no OCR at all.
+    if embedded_text.strip() and len(embedded_text.strip()) > 80:
         try:
-            result = _extract_with_anthropic(img, settings)
+            result = _extract_with_text_llm(embedded_text, settings)
+            result["raw_ocr_text"] = embedded_text
+            result.setdefault("rotation_deg", 0)
+            result["extraction_engine"] = "pdftext+" + result["extraction_engine"].split("+", 1)[-1]
         except Exception as exc:
             last_error = str(exc)
 
-    if result is None and provider in ("auto", "openai") and os.getenv("OPENAI_API_KEY"):
-        try:
-            result = _extract_with_openai(img, settings)
-        except Exception as exc:
-            last_error = str(exc)
+    # Order of readers. Default ("auto"): fast OCR first (OCR.space -> text -> one small text-model call),
+    # then a vision model only if OCR.space is unavailable or failed.
+    def try_ocrspace() -> None:
+        nonlocal result, last_error
+        if result is None and os.getenv("OCRSPACE_API_KEY"):
+            try:
+                result = _extract_with_ocr_space(img, settings)
+                if last_error:
+                    result["notes"] = f"Earlier reader failed ({last_error[:100]}); OCR.space used"
+            except Exception as exc:
+                last_error = (last_error + "; " if last_error else "") + str(exc)
 
-    # OCR.space (free) + text model: used when chosen, or as a fallback when the vision model failed.
-    if result is None and provider in ("auto", "openai", "ocrspace") and os.getenv("OCRSPACE_API_KEY"):
-        try:
-            result = _extract_with_ocr_space(img, settings)
-            if last_error:
-                result["notes"] = f"Vision model failed ({last_error[:100]}); OCR.space used"
-        except Exception as exc:
-            last_error = f"{last_error}; " if last_error else ""
-            last_error += str(exc)
+    def try_vision() -> None:
+        nonlocal result, last_error
+        if result is None and os.getenv("ANTHROPIC_API_KEY") and provider in ("auto", "anthropic", "claude", "vision"):
+            try:
+                result = _extract_with_anthropic(img, settings)
+            except Exception as exc:
+                last_error = (last_error + "; " if last_error else "") + str(exc)
+        if result is None and os.getenv("OPENAI_API_KEY") and provider in ("auto", "openai", "vision", "ocrspace"):
+            try:
+                result = _extract_with_openai(img, settings)
+                if last_error:
+                    result["notes"] = f"OCR.space failed ({last_error[:100]}); vision model used"
+            except Exception as exc:
+                last_error = (last_error + "; " if last_error else "") + str(exc)
+
+    if provider in ("openai", "anthropic", "claude", "vision"):
+        try_vision()
+        try_ocrspace()
+    else:  # auto, ocrspace
+        try_ocrspace()
+        try_vision()
 
     if (IS_VERCEL or DEMO_MODE) and result is None and not tesseract_available(settings):
         detail = last_error or "Vision OCR did not return an extraction."
