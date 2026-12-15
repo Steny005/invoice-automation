@@ -1,0 +1,627 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>orderdesk · Order inbox</title>
+<meta name="claude:search" content="An operations dashboard that turns delivery order photos into tax invoices. Upload a delivery order, the page reads the customer, DO number, items, quantities and prices, you review and edit or reject it, then approve to generate a tax invoice PDF and email it with the PDF attached. Sidebar with order inbox, invoices and activity, summary cards and a searchable orders table, white background with navy accents.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0d131d);--card:light-dark(#fff,#161f2e);--ink:light-dark(#101828,#e7ecf3);--mute:light-dark(#667085,#98a3b4);--line:light-dark(#e4e7ec,#263247);--navy:light-dark(#14295c,#8eaaf5);--navy-ink:light-dark(#fff,#0d131d);--soft:light-dark(#eef2fb,#1b2740);--red:light-dark(#b42318,#f97066);--field:light-dark(#fff,#0f1724);--ph:light-dark(#98a2b3,#667085);--sh:light-dark(0 1px 2px rgba(16,24,40,.05),none)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 "Plus Jakarta Sans",system-ui,sans-serif;overflow-x:clip}
+button,input,textarea,select{font:inherit;color:inherit}
+input,textarea,select{font-size:16px;background:var(--field);border:1px solid var(--line);border-radius:8px;padding:9px 12px;width:100%}
+input:focus,textarea:focus,select:focus{border-color:var(--navy)}
+input::placeholder,textarea::placeholder{color:var(--ph);font-style:italic}
+:focus-visible{outline:2px solid var(--navy);outline-offset:1px}
+button{cursor:pointer;border:1px solid var(--line);background:var(--card);border-radius:8px;padding:9px 14px;min-height:44px;font-weight:700;box-shadow:var(--sh)}
+button.go{background:var(--navy);border-color:var(--navy);color:var(--navy-ink)}button.go:hover{filter:brightness(1.15)}
+button.no{color:var(--red);border-color:var(--red)}button:disabled{opacity:.5;cursor:default}
+.mute{color:var(--mute);font-size:13px}
+.chip{display:inline-flex;align-items:center;gap:6px;font-size:13px;font-weight:600;padding:3px 10px;border-radius:999px;white-space:nowrap}
+.chip::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}
+.chip.pending{background:#fef0c7;color:#93370d}.chip.processing{background:#e0e8fb;color:#14295c}.chip.approved{background:#d1fadf;color:#05603a}.chip.sent{background:#d1e9ff;color:#175cd3}.chip.rejected{background:#fee4e2;color:#912018}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+<style>
+.shell{display:grid;grid-template-columns:260px minmax(0,1fr);min-height:100vh}
+.side{background:var(--card);border-right:1px solid var(--line);padding:22px 12px;display:flex;flex-direction:column;gap:6px}
+.brand{display:flex;align-items:center;gap:12px;padding:0 8px 22px}
+.brand i{width:42px;height:42px;border-radius:10px;background:var(--navy);color:var(--navy-ink);display:grid;place-items:center;font:800 19px/1 "Plus Jakarta Sans",sans-serif;font-style:normal}
+.brand b{display:block;font-size:19px;line-height:1.1}.brand small{color:var(--mute);font-size:12px;letter-spacing:.08em;font-weight:600}
+.side h6{margin:6px 8px 4px;font-size:12px;letter-spacing:.08em;color:var(--mute);font-weight:700}
+.side a{display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:8px;color:var(--ink);text-decoration:none;font-weight:600;min-height:44px}
+.side a:hover{background:var(--soft)}.side a[aria-current=page]{background:var(--soft);color:var(--navy)}
+.side a svg{width:18px;height:18px;flex:none}.side a span{flex:1}
+.side a em{font-style:normal;font-size:12px;font-weight:700;background:light-dark(#e4e8f0,#263247);border-radius:999px;padding:1px 9px}
+.main{display:flex;flex-direction:column;min-width:0}
+.top{display:flex;align-items:center;gap:12px;padding:14px 32px;border-bottom:1px solid var(--line);background:var(--card)}
+.crumb{flex:1;color:var(--mute)}.crumb b{color:var(--ink);font-weight:600}
+.saved{display:flex;align-items:center;gap:7px;color:var(--mute);font-size:14px}.saved::before{content:"";width:8px;height:8px;border-radius:50%;background:#12b76a}.saved.busy::before{background:#f79009}.saved.off::before{background:#98a2b3}
+.gear{width:44px;padding:0;display:grid;place-items:center}
+.page{padding:28px 32px 40px;max-width:1400px;width:100%}
+@media(max-width:900px){.shell{grid-template-columns:minmax(0,1fr)}.side{flex-direction:row;flex-wrap:wrap;align-items:center;gap:4px;padding:10px;border-right:0;border-bottom:1px solid var(--line)}.brand{padding:0 0 6px;flex-basis:100%}.side h6{display:none}.side a{flex:1 1 0;justify-content:center;gap:6px;padding:8px 6px;font-size:14px}.side a span{flex:none}.side a svg{display:none}.top{padding:10px 14px}.page{padding:18px 14px 30px}}
+</style>
+<div class="shell">
+<nav class="side" aria-label="Main">
+  <div class="brand"><i>o</i><div><b>orderdesk</b><small>OPERATIONS</small></div></div>
+  <h6>WORKSPACE</h6>
+  <a href="#inbox" data-v="inbox"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18"/></svg><span>Order inbox</span><em id="nInbox">0</em></a>
+  <a href="#invoices" data-v="invoices"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6"/></svg><span>Invoices</span><em id="nInv">0</em></a>
+  <a href="#activity" data-v="activity"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><span>Activity</span></a>
+</nav>
+<div class="main">
+<div class="top"><div class="crumb" id="crumb">Operations / <b>Order inbox</b></div><span class="saved" id="saved">All changes saved</span><button class="gear" id="btnSettings" aria-label="Company details"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></button></div>
+<style>
+.eyebrow{font-size:13px;letter-spacing:.08em;color:var(--mute);font-weight:700;margin:0}
+.head{display:flex;align-items:flex-end;gap:16px;flex-wrap:wrap;margin-bottom:22px}.head>div{flex:1;min-width:240px}
+h1{font-size:clamp(28px,4vw,38px);line-height:1.05;margin:4px 0 6px;font-weight:800;letter-spacing:-.01em}
+.head p{margin:0;color:var(--mute)}
+.kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px;margin-bottom:22px}
+@media(max-width:1100px){.kpis{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.kpi{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px 20px;display:grid;grid-template-columns:1fr;gap:2px;border-top:3px solid var(--navy)}
+.kpi span{color:var(--mute);font-weight:500;grid-column:1/-1}
+.kpi b{font-size:clamp(24px,3vw,32px);font-weight:800;line-height:1.2;color:var(--navy)}.kpi small{grid-column:1/-1;color:var(--mute);font-size:13px}
+.kpi small.ok{color:#079455}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;box-shadow:var(--sh);overflow:hidden}
+.cardh{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:18px 22px;border-bottom:1px solid var(--line)}
+.cardh>div:first-child{flex:1;min-width:200px}.cardh h2{margin:0;font-size:19px;font-weight:800;display:flex;align-items:center;gap:8px}
+.cardh h2 em{font-style:normal;font-size:13px;background:light-dark(#eef0f4,#263247);border-radius:999px;padding:1px 9px}
+.cardh p{margin:0;color:var(--mute);font-size:14px}
+.cardh input{width:240px}.cardh select{width:170px}
+@media(max-width:600px){.cardh input,.cardh select{width:100%}}
+table{width:100%;border-collapse:collapse}
+th{text-align:left;font-size:12px;letter-spacing:.06em;color:var(--mute);font-weight:700;background:light-dark(#f9fafb,#121a27);padding:12px 22px;border-bottom:1px solid var(--line);white-space:nowrap}
+td{padding:16px 22px;border-bottom:1px solid var(--line);vertical-align:middle}
+tr:last-child td{border-bottom:0}
+tbody tr{cursor:pointer}tbody tr:hover{background:light-dark(#f9fafb,#1a2436)}
+td .t{font-weight:700}td .s{color:var(--mute);font-size:13px}
+td.r{text-align:right;white-space:nowrap}td.nw,td .t.nw{white-space:nowrap}td.num{font-variant-numeric:tabular-nums;font-weight:700;white-space:nowrap}
+td.num.sug{color:var(--mute);font-weight:500}
+td button{min-height:38px;padding:6px 14px}
+.empty-row td{text-align:center;color:var(--mute);padding:40px;cursor:default}
+#dropzone{position:fixed;inset:0;background:rgba(20,41,92,.18);border:3px dashed var(--navy);display:none;place-items:center;z-index:8;font-size:22px;font-weight:800;color:var(--navy)}
+#dropzone.on{display:grid}
+@media(max-width:700px){table{font-size:14px}.stack thead{display:none}.stack tr{display:grid;padding:12px 14px;border-bottom:1px solid var(--line)}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:7.5em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7em;margin-inline-start:-7.5em;color:var(--mute);font-size:12px;font-weight:700;letter-spacing:.04em}.stack td:empty{display:none}.stack td.r{padding-inline-start:0}.stack td.r::before{display:none}}
+</style>
+<section class="page" id="page"></section>
+</div></div>
+<div id="dropzone">Drop the delivery order to upload</div>
+<input id="file" type="file" accept="image/*" multiple hidden>
+
+<style>
+.back{background:none;border:0;box-shadow:none;color:var(--navy);padding:0;min-height:32px;font-weight:700}
+.split{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:22px;align-items:start}
+@media(max-width:1200px){.split{grid-template-columns:minmax(0,1fr)}}
+.panel{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:20px;box-shadow:var(--sh)}
+.imgbox{background:light-dark(#f2f4f7,#0f1724);border-radius:8px;overflow:hidden;display:grid;place-items:center;min-height:300px}
+.imgbox canvas{max-width:100%;max-height:76vh;cursor:zoom-in;display:block}.imgbox.zoom canvas{max-height:none;cursor:zoom-out}
+.imgbar{display:flex;gap:6px;margin-top:8px;flex-wrap:wrap;align-items:center}.imgbar button{min-height:36px;padding:4px 12px;font-size:13px}
+.sticky{position:sticky;top:12px}@media(max-width:1200px){.sticky{position:static}}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
+label.f{display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(--mute);font-weight:600}
+label.f.w2{grid-column:span 2}@media(max-width:520px){label.f.w2{grid-column:auto}}
+h3{font-size:15px;margin:20px 0 10px;font-weight:800;color:var(--navy)}h3:first-of-type{margin-top:0}
+.items{display:flex;flex-direction:column;gap:8px}
+.it{display:grid;grid-template-columns:90px 120px 130px minmax(0,1fr) 90px;gap:6px 8px;align-items:end;border:1px solid var(--line);border-radius:10px;padding:12px}
+.it label.f{font-size:12px}.it .d{grid-column:1/-1}.it textarea{min-height:44px;resize:vertical}
+.it .amt{padding:9px 4px;text-align:right;font-variant-numeric:tabular-nums;font-weight:700}.it .amt.sug{color:var(--ph);font-style:italic;font-weight:500}
+.it .x{min-height:42px;padding:0 10px;color:var(--red);font-size:14px}
+@media(max-width:560px){.it{grid-template-columns:1fr 1fr 1fr 90px}.it .amt{grid-column:1/-2;text-align:left}}
+.tot{margin-left:auto;max-width:320px;display:grid;grid-template-columns:1fr auto;gap:4px 16px;margin-top:12px;font-variant-numeric:tabular-nums}.tot .big{font-weight:800;font-size:19px}
+.acts{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:18px;padding-top:16px;border-top:1px solid var(--line)}.acts .sp{flex:1}
+.msg{padding:10px 14px;border-radius:8px;margin:0 0 12px;font-size:14px}
+.msg.ok{background:#d1fadf;color:#05603a}.msg.err{background:#fee4e2;color:#912018}.msg.info{background:#e0e8fb;color:#14295c}
+.inv{background:#fff;color:#111;border:1px solid var(--line);border-radius:10px;overflow:auto;margin-top:14px}
+.spin{width:34px;height:34px;border:4px solid var(--line);border-top-color:var(--navy);border-radius:50%;animation:sp 1s linear infinite;margin:0 auto 12px}@keyframes sp{to{transform:rotate(360deg)}}
+.wait{display:grid;place-items:center;text-align:center;min-height:320px;color:var(--mute)}
+.hint{font-size:12px;color:var(--mute);margin-top:6px}
+.dhead{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:6px 0 18px}.dhead h1{margin:0}
+.log{list-style:none;margin:0;padding:0}.log li{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:12px;padding:14px 22px;border-bottom:1px solid var(--line);align-items:center}
+.log li:last-child{border:0}.log i{width:10px;height:10px;border-radius:50%;background:var(--navy)}
+#sheet{position:fixed;inset:0;background:rgba(16,24,40,.45);display:none;align-items:flex-start;justify-content:center;padding:4vh 12px;overflow:auto;z-index:9}
+#sheet.open{display:flex}#sheet>div{background:var(--card);border-radius:12px;padding:22px;width:min(760px,100%)}
+</style>
+<div id="sheet" role="dialog" aria-modal="true" aria-labelledby="shT"><div>
+  <h2 id="shT" style="margin:0 0 14px;font-size:19px">Company details on the invoice</h2>
+  <div class="grid" id="coForm"></div>
+  <div class="acts"><span class="mute" id="coNote"></span><span class="sp"></span><button id="coCancel">Cancel</button><button class="go" id="coSave">Save</button></div>
+</div></div>
+
+<script src="jspdf.umd.min.js"></script>
+<script src="qrcode.js"></script>
+<script src="core.js"></script>
+<script>
+{
+const $ = id => document.getElementById(id);
+const { esc, num, money, totals, invoiceHTML, invoicePDF, qrMatrix, qrSvg, paynow, DEFAULT_CO } = CORE;
+const SENDER = "contact@cristus.sg", MAIL = "Zoho Mail", MAILTOOL = "ZohoMCP_executeTool";
+const S = { orders: new Map(), rates: new Map(), custs: new Map(), co: { ...DEFAULT_CO }, view: "inbox", sel: null, draft: null, imgs: new Map(), notes: new Map(), q: "", st: "all" };
+let db = null, sample = null, assets = null, downloads = null, mcp = null;
+
+/* ---------- helpers ---------- */
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+const key = s => String(s || "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 120) || "x";
+const pad = n => String(n).padStart(2, "0");
+const today = () => { const d = new Date(); return `${pad(d.getDate())}.${pad(d.getMonth() + 1)}.${d.getFullYear()}`; };
+const MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const nice = s => { const p = /^(\d{1,2})[./-](\d{1,2})[./-](\d{4})$/.exec(String(s || "").trim()); return p ? `${+p[1]} ${MON[+p[2] - 1]} ${p[3]}` : String(s || ""); };
+const when = t => { if (!t) return ""; const d = new Date(t); return `${d.getDate()} ${MON[d.getMonth()]}, ${pad(d.getHours())}:${pad(d.getMinutes())}`; };
+const sameDay = (t, d = new Date()) => { if (!t) return false; const x = new Date(t); return x.toDateString() === d.toDateString(); };
+const words = s => new Set(String(s || "").toLowerCase().split(/[^a-z0-9]+/).filter(w => w.length > 2 && !/^\d+$/.test(w)));
+function suggestRate(desc) {
+  const first = String(desc || "").split("\n")[0];
+  const k = key(first); if (S.rates.has(k)) return S.rates.get(k).rate;
+  const w = words(first); let best = 0, rate = 0;
+  for (const r of S.rates.values()) {
+    const rw = words(r.desc); if (!rw.size) continue;
+    let hit = 0; rw.forEach(x => w.has(x) && hit++);
+    const sc = hit / Math.max(rw.size, w.size);
+    if (sc > best) { best = sc; rate = r.rate; }
+  }
+  return best >= 0.5 ? rate : 0;
+}
+function dueFrom(date, terms) {
+  const m = /(\d+)\s*day/i.exec(terms || ""), p = /^(\d{1,2})[./-](\d{1,2})[./-](\d{4})$/.exec(String(date || "").trim());
+  if (!m || !p) return date;
+  const d = new Date(+p[3], +p[2] - 1, +p[1] + +m[1]);
+  return `${pad(d.getDate())}.${pad(d.getMonth() + 1)}.${d.getFullYear()}`;
+}
+const isInv = o => o.status === "approved" || o.status === "sent";
+const stLabel = { pending: "Needs review", processing: "Reading…", approved: "Invoiced", sent: "Emailed", rejected: "Rejected" };
+const chip = s => `<span class="chip ${esc(s)}">${stLabel[s] || esc(s)}</span>`;
+function addLog(o, text) { o.log = (o.log || []).concat({ t: Date.now(), text }).slice(-20); }
+
+/* ---------- saving: one write at a time per order ---------- */
+const writing = new Map();
+function savedState() { const n = writing.size; const el = $("saved"); el.className = "saved" + (n ? " busy" : db ? "" : " off"); el.textContent = n ? "Saving…" : db ? "All changes saved" : "Not saved (open on claude.ai)"; }
+async function save(o) {
+  S.orders.set(o.id, o);
+  if (!db) return;
+  if (writing.get(o.id)) { writing.set(o.id, "again"); return; }
+  writing.set(o.id, true); savedState();
+  try { await db.doc("orders/" + o.id).set(JSON.parse(JSON.stringify(o))); }
+  catch (e) { flash(e.code === "invalid_argument" ? "You can view but not save changes on this page." : "Couldn't save: " + (e.message || e.code), "err"); }
+  const again = writing.get(o.id) === "again"; writing.delete(o.id); savedState();
+  if (again) save(S.orders.get(o.id));
+}
+let saveT = 0; const saveSoon = o => { clearTimeout(saveT); saveT = setTimeout(() => save(o), 600); };
+
+/* ---------- routing ---------- */
+function go(view, id) {
+  S.view = view; S.sel = id || null;
+  S.draft = id && S.orders.get(id) ? JSON.parse(JSON.stringify(S.orders.get(id))) : null;
+  const h = view === "order" ? "" : "#" + view;
+  if (h && location.hash !== h) history.replaceState(null, "", h);
+  render(); scrollTo({ top: 0 });
+}
+addEventListener("hashchange", () => { const v = location.hash.slice(1); if (["inbox", "invoices", "activity"].includes(v)) go(v); });
+function render() {
+  const all = [...S.orders.values()];
+  $("nInbox").textContent = all.filter(o => o.status === "pending" || o.status === "processing").length;
+  $("nInv").textContent = all.filter(isInv).length;
+  const navV = S.view === "order" ? (S.draft && isInv(S.draft) ? "invoices" : "inbox") : S.view;
+  document.querySelectorAll(".side a").forEach(a => a.setAttribute("aria-current", a.dataset.v === navV ? "page" : "false"));
+  const names = { inbox: "Order inbox", invoices: "Invoices", activity: "Activity" };
+  $("crumb").innerHTML = S.view === "order"
+    ? `Operations / ${names[navV]} / <b>${esc(S.draft ? "DO " + (S.draft.doNo || "new") : "")}</b>`
+    : `Operations / <b>${names[S.view]}</b>`;
+  if (S.view === "order") return renderOrder();
+  if (S.view === "invoices") return renderInvoices();
+  if (S.view === "activity") return renderActivity();
+  renderInbox();
+}
+
+/* ---------- inbox ---------- */
+function renderInbox() {
+  const all = [...S.orders.values()].sort((a, b) => (b.created || 0) - (a.created || 0));
+  const inv = all.filter(isInv), cur = esc(S.co.currency);
+  const value = inv.reduce((s, o) => s + totals(o).total, 0);
+  const pend = all.filter(o => o.status === "pending").length;
+  $("page").innerHTML = `
+  <div class="head"><div><p class="eyebrow">SALES OPERATIONS</p><h1>Order inbox</h1><p>Review delivery orders, correct extracted details, and create invoices.</p></div>
+  <button class="go" id="upload">+ Upload delivery order</button></div>
+  <div class="kpis">
+    <div class="kpi"><span>Needs review</span><b>${pend}</b><small class="${pend ? "ok" : ""}">${pend ? "Ready for your review" : "All caught up"}</small></div>
+    <div class="kpi"><span>Approved today</span><b>${inv.filter(o => sameDay(o.approved)).length}</b><small>Orders cleared for invoicing</small></div>
+    <div class="kpi"><span>Invoices created</span><b>${inv.length}</b><small>${inv.filter(o => o.status === "sent").length} emailed to customers</small></div>
+    <div class="kpi"><span>Total order value</span><b>${cur}${money(value)}</b><small>Across confirmed orders</small></div>
+  </div>
+  <div class="card">
+    <div class="cardh"><div><h2>Sales orders <em>${all.length}</em></h2><p>Incoming delivery orders and their invoice status</p></div>
+      <input id="q" type="search" placeholder="Search orders…" value="${esc(S.q)}" aria-label="Search orders">
+      <select id="st" aria-label="Filter by status">${[["all", "All statuses"], ["pending", "Needs review"], ["approved", "Invoiced"], ["sent", "Emailed"], ["rejected", "Rejected"]].map(([v, l]) => `<option value="${v}" ${S.st === v ? "selected" : ""}>${l}</option>`).join("")}</select>
+    </div>
+    <table class="stack"><thead><tr><th>ORDER</th><th>CUSTOMER</th><th>ORDER DATE</th><th>AMOUNT</th><th>STATUS</th><th></th></tr></thead><tbody id="rows"></tbody></table>
+  </div>`;
+  renderRows();
+}
+function renderRows() {
+  const q = S.q.trim().toLowerCase();
+  const rows = [...S.orders.values()].sort((a, b) => (b.created || 0) - (a.created || 0)).filter(o =>
+    (S.st === "all" || o.status === S.st || (S.st === "pending" && o.status === "processing")) &&
+    (!q || [o.doNo, o.custName, o.poNo, o.invNo, o.fileName].some(v => String(v || "").toLowerCase().includes(q))));
+  $("rows").innerHTML = rows.length ? rows.map(o => {
+    const t = o.status === "processing" ? null : totals(o), sug = t && t.items.some(x => x.suggestedUsed) && o.status === "pending";
+    return `<tr data-id="${esc(o.id)}"><td><div class="t nw" style="color:var(--navy)">DO-${esc(o.doNo || "—")}</div><div class="s">${esc(o.fileName || "")}</div></td>
+      <td><div class="t">${esc(o.custName || (o.status === "processing" ? "Reading…" : "—"))}</div><div class="s">${o.poNo ? "PO " + esc(o.poNo) : ""}</div></td>
+      <td class="nw">${esc(nice(o.date))}</td><td class="num ${sug ? "sug" : ""}" ${sug ? 'title="Includes suggested prices"' : ""}>${t ? esc(S.co.currency) + money(t.total) : ""}</td>
+      <td>${chip(o.status)}</td><td class="r"><button data-open="${esc(o.id)}">${o.status === "pending" ? "Review" : "View"}</button></td></tr>`;
+  }).join("") : `<tr class="empty-row"><td colspan="6">${S.orders.size ? "No orders match." : "No delivery orders yet. Upload one, or drop a photo anywhere on this page."}</td></tr>`;
+}
+
+/* ---------- invoices ---------- */
+function renderInvoices() {
+  const inv = [...S.orders.values()].filter(isInv).sort((a, b) => (b.approved || 0) - (a.approved || 0));
+  $("page").innerHTML = `<div class="head"><div><p class="eyebrow">SALES OPERATIONS</p><h1>Invoices</h1><p>Tax invoices created from approved delivery orders.</p></div></div>
+  <div class="card"><div class="cardh"><div><h2>Tax invoices <em>${inv.length}</em></h2><p>Download the PDF or resend the email</p></div></div>
+  <table class="stack"><thead><tr><th>INVOICE</th><th>CUSTOMER</th><th>DATE</th><th>AMOUNT</th><th>EMAIL</th><th></th></tr></thead><tbody>
+  ${inv.length ? inv.map(o => { const em = o.emailInfo || {}; return `<tr data-id="${esc(o.id)}"><td><div class="t" style="color:var(--navy)">${esc(o.invNo)}</div><div class="s" style="white-space:nowrap">DO-${esc(o.doNo)}</div></td>
+    <td><div class="t">${esc(o.custName)}</div><div class="s">${esc(o.email || "No email")}</div></td><td class="nw">${esc(nice(o.date))}</td>
+    <td class="num">${esc(S.co.currency)}${money(totals(o).total)}</td>
+    <td>${o.status === "sent" ? chip("sent") : em.state === "failed" ? '<span class="chip rejected">Not sent</span>' : '<span class="chip pending">Not sent</span>'}</td>
+    <td class="r"><button data-pdf="${esc(o.id)}">Download PDF</button> <button data-open="${esc(o.id)}">View</button></td></tr>`; }).join("")
+    : `<tr class="empty-row"><td colspan="6">No invoices yet. Approve an order in the inbox to create one.</td></tr>`}
+  </tbody></table></div>`;
+}
+
+/* ---------- activity ---------- */
+function renderActivity() {
+  const ev = [];
+  for (const o of S.orders.values()) for (const l of o.log || []) ev.push({ ...l, o });
+  ev.sort((a, b) => b.t - a.t);
+  $("page").innerHTML = `<div class="head"><div><p class="eyebrow">SALES OPERATIONS</p><h1>Activity</h1><p>Everything that happened to your delivery orders.</p></div></div>
+  <div class="card"><ul class="log">${ev.length ? ev.slice(0, 200).map(e => `<li data-id="${esc(e.o.id)}" style="cursor:pointer"><i></i><div><b>DO-${esc(e.o.doNo || "—")}</b> · ${esc(e.text)}<div class="mute">${esc(e.o.custName || "")}</div></div><span class="mute">${esc(when(e.t))}</span></li>`).join("")
+    : `<li><span></span><span class="mute">Nothing yet.</span><span></span></li>`}</ul></div>`;
+}
+
+/* ---------- order (review / invoice) ---------- */
+function flash(text, kind = "info") { const m = $("dmsg"); if (!m) return; m.className = "msg " + kind; m.textContent = text; m.hidden = !text; }
+const imgSrc = o => S.imgs.get(o.id) || (o.imageId ? "/_blob/" + o.imageId : "");
+const imgEls = new Map();
+function drawImg(o) {
+  const cv = $("doimg"), src = imgSrc(o); if (!cv || !src) return;
+  const paint = im => {
+    const r = num(o.rot) % 360, side = r === 90 || r === 270;
+    cv.width = side ? im.naturalHeight : im.naturalWidth; cv.height = side ? im.naturalWidth : im.naturalHeight;
+    const g = cv.getContext("2d"); g.translate(cv.width / 2, cv.height / 2); g.rotate(r * Math.PI / 180);
+    g.drawImage(im, -im.naturalWidth / 2, -im.naturalHeight / 2);
+  };
+  let im = imgEls.get(src);
+  if (im && im.complete && im.naturalWidth) return paint(im);
+  if (!im) { im = new Image(); im.src = src; imgEls.set(src, im); }
+  im.addEventListener("load", () => { if ($("doimg") === cv) paint(im); }, { once: true });
+  im.addEventListener("error", () => { const b = $("imgbox"); if (b && $("doimg") === cv) b.innerHTML = '<span class="mute">Image not available</span>'; }, { once: true });
+}
+function imgPanel(o) {
+  return `<div class="panel sticky"><div class="imgbox" id="imgbox">${imgSrc(o) ? `<canvas id="doimg" role="img" aria-label="Delivery order photo"></canvas>` : `<span class="mute">Image not available</span>`}</div>
+  <div class="imgbar"><button data-rot="-90">Rotate left</button><button data-rot="90">Rotate right</button><span class="mute">${esc(o.fileName || "")}</span></div></div>`;
+}
+const F = (k, label, o, cls = "", ph = "") => `<label class="f ${cls}">${label}<input data-k="${k}" value="${esc(o[k] ?? "")}" placeholder="${esc(ph)}"></label>`;
+function itemRow(it, i) {
+  const sug = num(it.suggested), typed = String(it.rate ?? "").trim() !== "";
+  const amt = num(it.qty) * (typed ? num(it.rate) : sug);
+  const lines = Math.min(6, Math.max(2, String(it.desc || "").split("\n").length));
+  return `<div class="it" data-i="${i}">
+    <label class="f d">Item ${i + 1} description<textarea data-f="desc" rows="${lines}">${esc(it.desc)}</textarea></label>
+    <label class="f">Qty<input data-f="qty" inputmode="decimal" value="${esc(it.qty)}"></label>
+    <label class="f">Unit<input data-f="unit" value="${esc(it.unit)}"></label>
+    <label class="f">Price (${esc(S.co.currency)})<input data-f="rate" inputmode="decimal" value="${esc(it.rate ?? "")}" placeholder="${sug ? money(sug) : "Enter price"}" title="${sug ? "Suggested from your last invoice. Type to change." : "Not on the DO. Enter a price."}"></label>
+    <div class="amt ${!typed && sug ? "sug" : ""}" data-amt>${money(amt)}</div>
+    <button class="x" data-del="${i}">Remove</button></div>`;
+}
+function renderOrder() {
+  const o = S.draft, back = `<button class="back" data-back>Back to ${o && isInv(o) ? "invoices" : "order inbox"}</button>`;
+  if (!o) { $("page").innerHTML = back + `<p class="mute">This order no longer exists.</p>`; return; }
+  const head = `${back}<div class="dhead"><h1>DO-${esc(o.doNo || "new")}</h1>${chip(o.status)}<span class="mute">${esc(o.custName || "")}</span></div>`;
+  if (o.status === "processing") {
+    $("page").innerHTML = head + `<div class="split">${imgPanel(o)}<div class="panel wait"><div><div class="spin"></div><b style="color:var(--ink)">Reading the delivery order…</b><p>Customer, DO number, items and quantities. Usually 5–15 seconds.</p></div></div></div>`;
+    return drawImg(o);
+  }
+  if (isInv(o)) return renderInvoice(o, head);
+  const ro = o.status === "rejected";
+  $("page").innerHTML = head + `<div class="split">${imgPanel(o)}<div class="panel" id="form">
+    <div id="dmsg" class="msg" hidden></div>
+    ${ro ? `<div class="msg err">Rejected${o.rejectReason ? ": " + esc(o.rejectReason) : ""}</div>` : ""}
+    ${S.notes.get(o.id) ? `<div class="msg info">${esc(S.notes.get(o.id))}</div>` : ""}
+    <h3>Customer</h3>
+    <div class="grid">${F("custName", "Company name", o, "w2")}${F("attn", "Attn", o)}${F("email", "Email (invoice goes here)", o, "", "name@company.com")}
+    <label class="f w2">Address<textarea data-k="custAddr" rows="4">${esc(o.custAddr || "")}</textarea></label></div>
+    <h3>Invoice</h3>
+    <div class="grid">${F("doNo", "DO No.", o)}${F("invNo", "Invoice No.", o, "", o.doNo || "")}${F("date", "Invoice date", o)}${F("poNo", "P.O. No.", o)}${F("terms", "Terms", o)}${F("due", "Due date", o, "", o.date || "")}${F("gst", "GST %", o)}</div>
+    <h3>Items</h3>
+    <div class="items" id="items">${(o.items || []).map(itemRow).join("")}</div>
+    <div class="hint">Grey prices are suggestions from your last invoice for that item. They are used unless you type a price.</div>
+    <button id="addItem" style="margin-top:10px">+ Add item</button>
+    <div class="tot" id="tot"></div>
+    <div class="acts">
+      ${ro ? `<button id="reopen">Move back to review</button><span class="sp"></span><button class="no" id="del">Delete</button>`
+        : `<button class="no" id="rej">Reject</button><span class="sp"></span><button class="go" id="approve">Approve &amp; send invoice</button>`}
+    </div>
+    <div id="rejbox" hidden><div class="grid" style="margin-top:12px"><label class="f w2">Reason for rejecting<input id="rejWhy" placeholder="e.g. wrong quantity"></label></div>
+    <div class="acts" style="border:0;padding-top:8px;margin-top:4px"><button id="rejCancel">Cancel</button><button class="no" id="rejOk">Confirm reject</button></div></div>
+  </div></div>`;
+  if (ro) document.querySelectorAll("#form input,#form textarea,#addItem,.x").forEach(x => x.disabled = true);
+  drawImg(o); renderTotals();
+}
+function renderTotals() {
+  const t = totals(S.draft), c = esc(S.co.currency);
+  $("tot").innerHTML = `<span>Sub total</span><span>${c}${money(t.sub)}</span><span>GST ${t.gstRate}%</span><span>${c}${money(t.gst)}</span><span class="big">Total</span><span class="big">${c}${money(t.total)}</span>`;
+  document.querySelectorAll("#items .it[data-i]").forEach(r => {
+    const x = t.items[+r.dataset.i]; if (!x) return;
+    const a = r.querySelector("[data-amt]"); a.textContent = money(x.amount); a.classList.toggle("sug", x.suggestedUsed);
+  });
+}
+function renderInvoice(o, head) {
+  const t = totals(o), em = o.emailInfo || {};
+  let qr = ""; try { qr = qrSvg(qrMatrix(paynow(S.co.uen, t.total, S.co.name, o.invNo || o.doNo), qrcode), 84); } catch {}
+  const emailLine = o.status === "sent" ? `<div class="msg ok">Emailed to ${esc(em.to)} from ${SENDER} with ${esc(em.file || "the PDF")} attached.</div>`
+    : em.state === "sending" ? `<div class="msg info">${esc(em.step || "Sending email")} to ${esc(em.to)}…</div>`
+    : em.state === "failed" ? `<div class="msg err">${esc(em.error || "Email not sent.")}</div>`
+    : !String(o.email || "").includes("@") ? `<div class="msg info">No customer email on this invoice. Click "Edit" to add one, then approve again.</div>` : "";
+  $("page").innerHTML = head + `<div id="dmsg" class="msg" hidden></div>
+    <div class="msg ok">Invoice ${esc(o.invNo)} created · ${esc(S.co.currency)}${money(t.total)}</div>${emailLine}
+    <div class="acts" style="border:0;margin:0;padding:0"><button class="go" id="pdf">Download PDF</button>
+    ${o.status !== "sent" && String(o.email || "").includes("@") && em.state !== "sending" ? `<button id="send">${em.state === "failed" ? "Try sending again" : "Send email"}</button>` : ""}
+    ${o.status === "sent" ? `<button id="send">Send again</button>` : ""}
+    <span class="sp"></span><button id="edit">Edit</button></div>
+    <div class="inv">${invoiceHTML(o, S.co, qr)}</div>`;
+}
+
+/* ---------- events ---------- */
+$("page").addEventListener("input", e => {
+  const t = e.target;
+  if (t.id === "q") { S.q = t.value; return renderRows(); }
+  const o = S.draft; if (!o || o.status !== "pending") return;
+  if (t.dataset.k) { o[t.dataset.k] = t.value; if (t.dataset.k === "doNo") { const inv = document.querySelector('[data-k="invNo"]'); if (inv) inv.placeholder = t.value; } }
+  else if (t.dataset.f) {
+    const i = +t.closest(".it").dataset.i, it = o.items[i]; it[t.dataset.f] = t.value;
+    if (t.dataset.f === "desc" && String(it.rate ?? "").trim() === "") {
+      it.suggested = suggestRate(t.value);
+      const r = t.closest(".it").querySelector('[data-f="rate"]'); r.placeholder = it.suggested ? money(it.suggested) : "Enter price";
+    }
+  } else return;
+  renderTotals(); saveSoon(o);
+});
+$("page").addEventListener("change", e => { if (e.target.id === "st") { S.st = e.target.value; renderRows(); } });
+$("page").addEventListener("click", async e => {
+  const b = e.target.closest("button");
+  if (!b) {
+    if (e.target.id === "doimg") return $("imgbox").classList.toggle("zoom");
+    const row = e.target.closest("[data-id]"); if (row) go("order", row.dataset.id);
+    return;
+  }
+  if (b.id === "upload") return $("file").click();
+  if (b.dataset.open) return go("order", b.dataset.open);
+  if (b.dataset.pdf) return downloadPdf(S.orders.get(b.dataset.pdf));
+  if (b.hasAttribute("data-back")) return go(S.draft && isInv(S.draft) ? "invoices" : "inbox");
+  const o = S.draft; if (!o) return;
+  if (b.dataset.rot) { o.rot = (num(o.rot) + +b.dataset.rot + 360) % 360; drawImg(o); if (o.status !== "processing") saveSoon(o); return; }
+  if (b.id === "addItem") { o.items.push({ qty: "1", unit: "pcs", desc: "", rate: "", suggested: 0 }); renderOrder(); saveSoon(o); return; }
+  if (b.dataset.del != null) { o.items.splice(+b.dataset.del, 1); renderOrder(); saveSoon(o); return; }
+  if (b.id === "rej") { $("rejbox").hidden = false; $("rejWhy").focus(); return; }
+  if (b.id === "rejCancel") { $("rejbox").hidden = true; return; }
+  if (b.id === "rejOk") { o.status = "rejected"; o.rejectReason = $("rejWhy").value.trim(); addLog(o, "Rejected" + (o.rejectReason ? ": " + o.rejectReason : "")); await save(o); return render(); }
+  if (b.id === "reopen") { o.status = "pending"; o.rejectReason = ""; addLog(o, "Moved back to review"); await save(o); return render(); }
+  if (b.id === "del") { S.orders.delete(o.id); if (db) db.doc("orders/" + o.id).delete().catch(() => {}); return go("inbox"); }
+  if (b.id === "approve") return approve(o);
+  if (b.id === "pdf") return downloadPdf(o);
+  if (b.id === "send") return sendEmail(o);
+  if (b.id === "edit") { o.status = "pending"; addLog(o, "Reopened for editing"); await save(o); return render(); }
+});
+document.querySelector(".side").addEventListener("click", e => { const a = e.target.closest("a[data-v]"); if (a) { e.preventDefault(); go(a.dataset.v); } });
+
+/* ---------- approve → invoice → email with PDF ---------- */
+async function approve(o) {
+  const miss = [];
+  if (!String(o.custName || "").trim()) miss.push("customer name");
+  if (!(o.items || []).length) miss.push("at least one item");
+  if (totals(o).items.some(x => x.rate <= 0)) miss.push("a price for every item");
+  if (miss.length) return flash("Please add " + miss.join(", ") + ".", "err");
+  o.invNo = String(o.invNo || "").trim() || o.doNo || "";
+  o.due = String(o.due || "").trim() || dueFrom(o.date, o.terms);
+  o.items.forEach(it => { if (String(it.rate ?? "").trim() === "" && num(it.suggested)) it.rate = String(it.suggested); });
+  o.status = "approved"; o.approved = Date.now(); o.emailInfo = {};
+  addLog(o, `Approved · invoice ${o.invNo} created`);
+  await save(o); render();
+  rememberPrices(o);
+  if (String(o.email || "").includes("@")) sendEmail(o);
+}
+async function rememberPrices(o) {
+  if (!db) return;
+  for (const it of o.items) {
+    const first = String(it.desc || "").split("\n")[0].trim(), r = num(it.rate);
+    if (!first || r <= 0) continue;
+    const rec = { desc: first, rate: r, unit: it.unit || "", at: Date.now() };
+    S.rates.set(key(first), rec);
+    try { await db.doc("rates/" + key(first)).set(rec); } catch {}
+  }
+  if (o.custName) {
+    const c = { name: o.custName, addr: o.custAddr || "", attn: o.attn || "", email: o.email || "" };
+    S.custs.set(key(o.custName), c);
+    try { await db.doc("customers/" + key(o.custName)).set(c); } catch {}
+  }
+}
+const pdfName = o => `TAX_INVOICE_${key(o.invNo || o.doNo || o.id).toUpperCase()}.pdf`;
+const makePdf = o => invoicePDF(o, S.co, window.jspdf.jsPDF, qrcode).output("blob");
+async function downloadPdf(o) {
+  if (!o) return;
+  if (!downloads) return flash("Downloading isn't available in this view. Open the page on claude.ai.", "err");
+  try { await downloads.save({ filename: pdfName(o), data: makePdf(o) }); }
+  catch (e) { if (e && e.code !== "cancelled") flash("PDF couldn't be saved: " + (e.message || e.code || e), "err"); }
+}
+function emailHTML(o) {
+  const t = totals(o), c = S.co.currency;
+  return `<div style="font-family:Helvetica,Arial,sans-serif;font-size:14px;color:#111;max-width:760px;margin:0 auto 12px;padding:0 24px">
+  <p>Dear ${esc(o.attn || o.custName || "Customer")},</p>
+  <p>Please find attached Tax Invoice ${esc(o.invNo)} (DO No. ${esc(o.doNo || "-")}) for <b>${esc(c)}${money(t.total)}</b>. A copy is shown below.</p>
+  <p>Terms: ${esc(o.terms || "C.O.D")} · Due: ${esc(o.due || o.date || "-")}<br>PayNow UEN: ${esc(S.co.uen)} · ${esc(S.co.bankName)}: ${esc(S.co.bankAcct)}</p>
+  <p>Thank you for your business.<br>${esc(S.co.name)}</p></div>` + invoiceHTML(o, S.co, "");
+}
+const b64 = blob => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result).split(",")[1]); r.onerror = rej; r.readAsDataURL(blob); });
+const zoho = (tool, args) => mcp.callTool(MAIL, MAILTOOL, { body: { tool_name: tool, service_name: "ZohoMail", arguments: { path_variables: { accountId: "me" }, ...args } } });
+const zohoFailed = p => p && (p.status === "failure" || (p.data && p.data.status && +p.data.status.code >= 400));
+const MAILERR = {
+  server_not_connected: `${MAIL} isn't connected. Connect it in claude.ai Settings, Connectors (as ${SENDER}).`,
+  needs_reauth: `Reconnect ${MAIL} in claude.ai Settings, Connectors, then press Send email.`,
+  approval_required: "Email sending needs your OK. Press Send email and allow it when asked.",
+  not_in_manifest: `Sending was turned off for this page. Allow ${MAIL} for it and try again.`,
+  blocked_by_policy: `Sending through ${MAIL} isn't available here.`,
+};
+async function sendEmail(o) {
+  const to = String(o.email || "").trim();
+  if (!to.includes("@")) return flash("Add the customer's email first.", "err");
+  const file = pdfName(o);
+  const step = async s => { o.emailInfo = { state: "sending", to, step: s }; if (S.sel === o.id) render(); };
+  const fail = async msg => { o.emailInfo = { state: "failed", to, error: msg }; addLog(o, "Email failed"); await save(o); if (S.sel === o.id) render(); };
+  if (!mcp) return fail(`Email can't be sent from this view. Connect ${MAIL} (signed in as ${SENDER}) in claude.ai Settings, Connectors, then press Send email.`);
+  // 1. attach the PDF
+  await step("Attaching the invoice PDF");
+  let att;
+  try {
+    const up = await zoho("ZohoMail_upload_mail_attachment", { body: { attachments: [{ fileName: file, content: await b64(makePdf(o)) }] } });
+    const p = up && up.payload;
+    if (zohoFailed(p)) return fail("The PDF couldn't be attached, so the email was not sent. Try again.");
+    const a = p && p.data && p.data.data && (Array.isArray(p.data.data) ? p.data.data[0] : (p.data.data.attachment || p.data.data));
+    const a1 = Array.isArray(a) ? a[0] : a;
+    if (!a1 || !a1.attachmentPath) return fail("The PDF couldn't be attached, so the email was not sent. Try again.");
+    att = { storeName: a1.storeName, attachmentPath: a1.attachmentPath, attachmentName: a1.attachmentName || file };
+  } catch (e) { return fail(MAILERR[e.code] || "The PDF couldn't be attached, so the email was not sent. Try again."); }
+  // 2. send the email with the invoice in the body and the PDF attached
+  await step("Sending email");
+  try {
+    const res = await zoho("ZohoMail_send_mail", { body: { fromAddress: SENDER, toAddress: to, subject: `Tax Invoice ${o.invNo} from ${S.co.name}`,
+      content: emailHTML(o), contentType: "html", encoding: "UTF-8", attachments: [att] } });
+    if (zohoFailed(res && res.payload)) return fail("The mail server refused the email: " + JSON.stringify((res.payload.data || {}).status || res.payload).slice(0, 160));
+    o.emailInfo = { state: "sent", to, at: Date.now(), file }; o.status = "sent"; addLog(o, `Emailed to ${to} with ${file}`);
+    await save(o); if (S.sel === o.id) render(); else render();
+  } catch (e) {
+    fail(MAILERR[e.code] || (e.code === "tool_error" ? "Mail server error: " + (e.message || "").slice(0, 200)
+      : `The email may or may not have gone out (${e.code || "error"}). Check the Sent folder of ${SENDER} before sending again.`));
+  }
+}
+
+/* ---------- upload + reading the DO with Claude ---------- */
+const PROMPT = `You read Delivery Orders (DO) / Sales Orders photographed or scanned in Singapore. The photo may be rotated or skewed.
+Return ONLY a JSON object, no markdown, with exactly these keys:
+{"rotation":0,"supplier":"","customer_name":"","customer_address":"","attn":"","customer_email":"","do_no":"","po_no":"","date":"","terms":"",
+ "items":[{"qty":1,"unit":"","description":"","rate":null,"amount":null}]}
+Rules:
+- rotation: clockwise degrees (0, 90, 180, 270) that would make the document upright.
+- supplier is the company that issued the DO (letterhead). customer_* is the company the goods were delivered to. Never put the supplier as the customer.
+- customer_name is only the company name: no dates, labels or numbers that sit next to it. customer_address: the customer's address lines joined with "\\n". attn: the person's name without "Attn:".
+- do_no: the DO / SO number only (no "DO" prefix). po_no: the P.O. number only (no "PO" prefix); empty if blank. date: exactly as printed (e.g. 10.12.2026). terms: e.g. C.O.D, 30 days; empty if not printed.
+- items: every line item. description keeps multiple lines joined with "\\n" but leave out stamps, signatures and lone words like "GST".
+- qty must be a number. rate (unit price) and amount: numbers ONLY if printed on the document, otherwise null. Do not guess prices.
+- Use "" for anything you cannot read.`;
+async function shrink(file) {
+  const bmp = await createImageBitmap(file);
+  const s = Math.min(1, 1800 / Math.max(bmp.width, bmp.height));
+  const c = document.createElement("canvas"); c.width = Math.round(bmp.width * s); c.height = Math.round(bmp.height * s);
+  c.getContext("2d").drawImage(bmp, 0, 0, c.width, c.height);
+  return await new Promise(r => c.toBlob(r, "image/jpeg", 0.88));
+}
+function parseJSON(text) { const s = String(text || ""), a = s.indexOf("{"), b = s.lastIndexOf("}"); return JSON.parse(a >= 0 ? s.slice(a, b + 1) : s); }
+const strip = (v, re) => String(v || "").replace(re, "").trim();
+function handleFiles(files) {
+  const imgs = files.filter(f => f.type.startsWith("image/"));
+  if (files.length && !imgs.length) { S.view = "inbox"; render(); const r = $("rows"); if (r) r.insertAdjacentHTML("afterbegin", `<tr class="empty-row"><td colspan="6">Please upload a photo or scan (JPG or PNG).</td></tr>`); }
+  imgs.forEach((f, i) => processFile(f, i === 0 && imgs.length === 1));
+}
+async function processFile(file, open) {
+  const o = { id: uid(), status: "processing", created: Date.now(), fileName: file.name, rot: 0, items: [], gst: String(S.co.gst), log: [] };
+  addLog(o, "Uploaded " + file.name);
+  S.orders.set(o.id, o); S.imgs.set(o.id, URL.createObjectURL(file));
+  if (open) go("order", o.id); else render();
+  let blob; try { blob = await shrink(file); } catch { blob = file; }
+  const up = assets ? assets.upload(blob).then(a => a.id).catch(() => "") : Promise.resolve("");
+  let d = null, err = "";
+  if (!sample) err = "Automatic reading isn't available in this view. Fill in the fields from the photo.";
+  else {
+    try { d = parseJSON((await sample(PROMPT, { images: [blob], modelTier: "default" })).text); }
+    catch (e) { err = e.code === "not_granted" ? "Automatic reading wasn't allowed. Fill in the fields from the photo." : e.code === "rate_limited" ? "Too many reads right now. Fill in the fields, or upload again in a minute." : "Couldn't read this DO automatically. Fill in the fields from the photo."; }
+  }
+  o.imageId = await up;
+  d = d || {};
+  const cust = S.custs.get(key(d.customer_name)) || [...S.custs.values()].find(c => d.customer_name && key(c.name).includes(key(d.customer_name).slice(0, 12))) || {};
+  Object.assign(o, {
+    status: "pending", rot: [90, 180, 270].includes(+d.rotation) ? +d.rotation : 0,
+    custName: d.customer_name || "", custAddr: d.customer_address || cust.addr || "", attn: d.attn || cust.attn || "",
+    email: d.customer_email || cust.email || "", doNo: strip(d.do_no, /^\s*(DO|D\.O\.)[\s\-:#]*/i), invNo: "", poNo: strip(d.po_no, /^\s*(PO|P\.O\.)[\s\-:#]*/i),
+    date: d.date || today(), terms: d.terms || "C.O.D",
+  });
+  o.due = dueFrom(o.date, o.terms);
+  o.items = (Array.isArray(d.items) && d.items.length ? d.items : [{ qty: 1, unit: "pcs", description: "" }]).map(it => {
+    const printed = it.rate != null && num(it.rate) > 0 ? String(num(it.rate)) : (it.amount != null && num(it.amount) > 0 && num(it.qty) > 0 ? String(CORE.r2(num(it.amount) / num(it.qty))) : "");
+    return { qty: String(num(it.qty) || 1), unit: it.unit || "", desc: it.description || "", rate: printed, suggested: printed ? 0 : suggestRate(it.description) };
+  });
+  addLog(o, err ? "Could not be read automatically" : "Details read · ready for review");
+  if (err) S.notes.set(o.id, err);
+  else if (o.items.some(i => !i.rate)) S.notes.set(o.id, "Prices were not printed on this DO. Check the grey suggested prices or type them in.");
+  await save(o);
+  if (S.sel === o.id) go("order", o.id); else render();
+}
+$("file").onchange = e => { handleFiles([...e.target.files]); e.target.value = ""; };
+let dragN = 0;
+addEventListener("dragenter", e => { if ([...(e.dataTransfer?.types || [])].includes("Files")) { dragN++; $("dropzone").classList.add("on"); } });
+addEventListener("dragleave", () => { if (--dragN <= 0) { dragN = 0; $("dropzone").classList.remove("on"); } });
+addEventListener("dragover", e => e.preventDefault());
+addEventListener("drop", e => { e.preventDefault(); dragN = 0; $("dropzone").classList.remove("on"); handleFiles([...(e.dataTransfer?.files || [])]); });
+
+/* ---------- company settings ---------- */
+const CO_FIELDS = [["name", "Company name"], ["logo", "Logo text"], ["addr1", "Address line 1"], ["addr2", "Address line 2"], ["tel", "Tel"], ["reg", "Company & GST Reg No"],
+  ["bankName", "Bank label"], ["bankAcct", "Account number"], ["bankCode", "Bank code"], ["swift", "Swift code"], ["bankAddr", "Bank address"], ["uen", "PayNow UEN"],
+  ["currency", "Currency symbol"], ["gst", "Default GST %"], ["note1", "Footer note 1"], ["note2", "Footer note 2"]];
+$("btnSettings").onclick = () => {
+  $("coForm").innerHTML = CO_FIELDS.map(([k, l]) => `<label class="f ${/note|bankAddr/.test(k) ? "w2" : ""}">${l}<input data-co="${k}" value="${esc(S.co[k])}"></label>`).join("");
+  $("coNote").textContent = db ? `Invoices are emailed from ${SENDER}.` : "Saving isn't available in this view.";
+  $("sheet").classList.add("open"); $("coForm").querySelector("input").focus();
+};
+const closeSheet = () => $("sheet").classList.remove("open");
+$("coCancel").onclick = closeSheet;
+$("sheet").onclick = e => { if (e.target.id === "sheet") closeSheet(); };
+addEventListener("keydown", e => { if (e.key === "Escape") closeSheet(); });
+$("coSave").onclick = async () => {
+  document.querySelectorAll("[data-co]").forEach(i => S.co[i.dataset.co] = i.dataset.co === "gst" ? num(i.value) : i.value);
+  closeSheet(); render();
+  if (db) try { await db.doc("config/company").set({ ...S.co }); } catch { flash("Company details couldn't be saved.", "err"); }
+};
+
+/* ---------- start ---------- */
+{ const v = location.hash.slice(1); if (["invoices", "activity"].includes(v)) S.view = v; }
+render(); savedState();
+(async () => {
+  [db, sample, assets, downloads, mcp] = await Promise.all(["db", "sample", "assets", "downloads", "mcp"].map(n => claude.use(n).catch(() => null)));
+  savedState();
+  if (!db) return;
+  const slow = setTimeout(() => { const el = $("saved"); el.className = "saved busy"; el.textContent = "Still loading saved orders…"; }, 10000);
+  db.collection("orders").onSnapshot(snap => {
+    if (!snap.metadata.fromCache) { clearTimeout(slow); savedState(); }
+    let touched = false;
+    for (const ch of snap.docChanges()) {
+      const id = ch.doc.id;
+      if (ch.type === "removed") { S.orders.delete(id); touched = true; continue; }
+      if (writing.has(id)) continue;
+      const d = ch.doc.data();
+      S.orders.set(id, JSON.parse(JSON.stringify(d))); touched = true;
+      if (S.sel === id) {
+        const editing = document.activeElement && $("page").contains(document.activeElement) && /INPUT|TEXTAREA/.test(document.activeElement.tagName);
+        if (!editing && JSON.stringify(S.draft) !== JSON.stringify(d)) S.draft = JSON.parse(JSON.stringify(d)); else touched = touched && S.view !== "order";
+      }
+    }
+    if (touched && !(S.view === "order" && document.activeElement && $("page").contains(document.activeElement) && /INPUT|TEXTAREA/.test(document.activeElement.tagName))) render();
+  }, e => { clearTimeout(slow); const el = $("saved"); el.className = "saved off"; el.textContent = "Saved orders couldn't be loaded"; });
+  db.collection("rates").onSnapshot(s => s.docs.forEach(d => S.rates.set(d.id, d.data())), () => {});
+  db.collection("customers").onSnapshot(s => s.docs.forEach(d => S.custs.set(d.id, d.data())), () => {});
+  db.doc("config/company").onSnapshot(s => { if (s.exists) { S.co = { ...DEFAULT_CO, ...s.data() }; if (S.view !== "order" || (S.draft && isInv(S.draft))) render(); } }, () => {});
+})();
+}
+</script>
+</body>
+</html>

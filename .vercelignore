@@ -1,0 +1,7 @@
+data/
+tests/
+*.bat
+__pycache__/
+*.pyc
+.env
+.git/

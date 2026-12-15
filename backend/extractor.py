@@ -1,0 +1,522 @@
+from __future__ import annotations
+
+import base64
+import io
+import json
+import os
+import re
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from PIL import Image, ImageOps
+
+from . import database as db
+from .config import DEMO_MODE, IS_VERCEL
+
+
+EXTRACTION_PROMPT = """You are an expert document data extraction system for Delivery Orders (DO) and Sales Orders (SO).
+Carefully inspect the uploaded Delivery Order / Sales Order image (it may be rotated sideways or upside down).
+Extract all fields accurately and return ONLY valid JSON matching this exact structure:
+{
+  "rotation_deg": 0,
+  "do_no": "",
+  "po_no": "",
+  "order_date": "",
+  "terms": "",
+  "customer_name": "",
+  "customer_address": "",
+  "customer_attn": "",
+  "customer_email": "",
+  "gst_rate": 9.0,
+  "confidence": 0.95,
+  "line_items": [
+    {
+      "item_no": "1",
+      "qty": 1,
+      "unit": "",
+      "description": "",
+      "rate": 0.0,
+      "amount": 0.0
+    }
+  ]
+}
+Rules:
+- "rotation_deg": clockwise degrees needed to make the document upright (0, 90, 180, or 270). For example, if text reads bottom-to-top (rotated 90° counterclockwise), return 90.
+- "customer_name": the billed/receiving customer company name (NOT the issuing supplier header company unless no separate customer exists).
+- "customer_address": multi-line address joined with "\\n".
+- "customer_attn": attention person name (e.g. "Mr Arun" without the "Attn :" prefix).
+- "do_no": Delivery Order No. or Sales Order No.
+- "order_date": preserve date string as printed (e.g. "10.12.2026").
+- "terms": e.g. "C.O.D", "Net 30", etc.
+- For "line_items": extract every item row. Preserve multi-line item descriptions separated by "\\n", excluding standalone footer tax word "GST" if it's just a stamp/note unless part of item spec. If unit price/rate or amount is NOT printed on the DO, set rate=0.0 and amount=0.0.
+- Return ONLY JSON, no markdown fences or commentary."""
+
+
+def _pdf_to_pil(file_path: Path) -> tuple[Image.Image, str]:
+    """Render page 1 of a PDF to PIL Image and also extract raw text if embedded."""
+    extracted_text = ""
+    try:
+        import pdfplumber
+
+        with pdfplumber.open(str(file_path)) as pdf:
+            if pdf.pages:
+                extracted_text = "\n".join(p.extract_text() or "" for p in pdf.pages)
+    except Exception:
+        pass
+
+    import pypdfium2 as pdfium
+
+    doc = pdfium.PdfDocument(str(file_path))
+    page = doc[0]
+    bitmap = page.render(scale=2.2)
+    pil_img = bitmap.to_pil()
+    return pil_img, extracted_text
+
+
+def _load_document_image(file_path: Path) -> tuple[Image.Image, str]:
+    suffix = file_path.suffix.lower()
+    if suffix == ".pdf":
+        return _pdf_to_pil(file_path)
+    img = Image.open(file_path)
+    img = ImageOps.exif_transpose(img)
+    if img.mode not in ("RGB", "L"):
+        img = img.convert("RGB")
+    return img, ""
+
+
+def _pil_to_base64_jpeg(img: Image.Image, max_dim: int = 1800) -> str:
+    copy = img.copy()
+    if copy.mode != "RGB":
+        copy = copy.convert("RGB")
+    w, h = copy.size
+    if max(w, h) > max_dim:
+        scale = max_dim / float(max(w, h))
+        copy = copy.resize((int(w * scale), int(h * scale)), Image.Resampling.LANCZOS)
+    buf = io.BytesIO()
+    copy.save(buf, format="JPEG", quality=90)
+    return base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+def _extract_with_openai(img: Image.Image, settings: dict[str, str]) -> dict[str, Any]:
+    from openai import OpenAI
+
+    api_key = os.getenv("OPENAI_API_KEY", "").strip()
+    if not api_key:
+        raise RuntimeError("OPENAI_API_KEY not configured")
+
+    b64 = _pil_to_base64_jpeg(img)
+    client = OpenAI(api_key=api_key, timeout=25.0)
+    model = settings.get("openai_model") or "gpt-4o-mini"
+
+    resp = client.chat.completions.create(
+        model=model,
+        temperature=0.0,
+        response_format={"type": "json_object"},
+        messages=[
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": EXTRACTION_PROMPT},
+                    {
+                        "type": "image_url",
+                        "image_url": {"url": f"data:image/jpeg;base64,{b64}", "detail": "high"},
+                    },
+                ],
+            }
+        ],
+    )
+    content = resp.choices[0].message.content or "{}"
+    parsed = json.loads(content)
+    parsed["extraction_engine"] = f"openai:{model}"
+    return parsed
+
+
+def _score_ocr_text(text: str) -> int:
+    upper = text.upper()
+    keywords = [
+        "DELIVERY ORDER",
+        "SALES ORDER",
+        "DESCRIPTION",
+        "QTY",
+        "UNIT",
+        "ITEM",
+        "DATE",
+        "DO NO",
+        "TERMS",
+        "PTE LTD",
+        "ATTN",
+        "SINGAPORE",
+        "RECEIVED",
+    ]
+    score = sum(10 for kw in keywords if kw in upper)
+    # Prefer outputs with readable alphanumeric density
+    alnum = sum(c.isalnum() for c in text)
+    return score + min(alnum // 15, 30)
+
+
+def _auto_rotate_tesseract(img: Image.Image, tesseract_cmd: str) -> tuple[int, str]:
+    import pytesseract
+
+    if tesseract_cmd and Path(tesseract_cmd).exists():
+        pytesseract.pytesseract.tesseract_cmd = tesseract_cmd
+
+    # Exact 2x upscale & autocontrast for crisp Tesseract OCR on phone photos
+    work = ImageOps.autocontrast(img.convert("L"))
+    if max(work.size) < 1800:
+        work = work.resize((work.width * 2, work.height * 2), Image.Resampling.LANCZOS)
+    elif max(work.size) > 2600:
+        scale = 2200 / float(max(work.size))
+        work = work.resize((int(work.width * scale), int(work.height * scale)), Image.Resampling.LANCZOS)
+
+    best_deg = 0
+    best_text = ""
+    best_score = -1
+    best_rot_img = work
+    for cw_deg in (0, 90, 270, 180):
+        # PIL.Image.rotate takes counter-clockwise degrees
+        rotated = work.rotate(-cw_deg, expand=True) if cw_deg else work
+        txt = pytesseract.image_to_string(rotated, config="--psm 6")
+        sc = _score_ocr_text(txt)
+        if sc > best_score:
+            best_score = sc
+            best_deg = cw_deg
+            best_text = txt
+            best_rot_img = rotated
+        if sc >= 70:
+            break
+
+    # Supplement with sparse-text (--psm 11) on full upright image AND cropped metadata region
+    extra_chunks: list[str] = []
+    try:
+        sparse_txt = pytesseract.image_to_string(best_rot_img, config="--psm 11")
+        if sparse_txt.strip():
+            extra_chunks.append(sparse_txt)
+    except Exception:
+        pass
+
+    try:
+        rw, rh = best_rot_img.size
+        meta_crop = best_rot_img.crop((int(rw * 0.45), int(rh * 0.15), int(rw * 0.96), int(rh * 0.40)))
+        meta_txt = pytesseract.image_to_string(meta_crop, config="--psm 11")
+        if meta_txt.strip():
+            extra_chunks.append(meta_txt)
+    except Exception:
+        pass
+
+    if extra_chunks:
+        best_text = best_text + "\n---META---\n" + "\n".join(extra_chunks)
+    return best_deg, best_text
+
+
+def _parse_ocr_text_heuristic(text: str, settings: dict[str, str]) -> dict[str, Any]:
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip() and ln.strip() not in ("---SPARSE---", "---META---")]
+    joined = "\n".join(lines)
+
+    # Extract meta block separately if present (cleaner dates/DO numbers without supplier tel/reg noise)
+    meta_section = text.split("---META---", 1)[1] if "---META---" in text else joined
+    ignore_nums = {
+        settings.get("company_tel", "68622960"),
+        settings.get("company_reg_no", "201218185K"),
+        "628630",
+        "627607",
+    }
+
+    # DO / SO No. (requires explicit No/# label or SO-/DO- prefix)
+    do_no = ""
+    for pat in [
+        r"(?:DO|D\.O\.|00|O0|SO|S\.O\.)\s*(?:No\.?|#)\s*[,:\-\n\s]*([A-Z0-9\-\/]{3,14})",
+        r"\b(SO-\d{3,}|DO-\d{3,})\b",
+    ]:
+        for m in re.finditer(pat, meta_section, re.IGNORECASE):
+            cand = m.group(1).strip()
+            if cand.upper() not in ("DATE", "TERMS", "STANDARD", "MECPRO", "NO", "PO") and cand not in ignore_nums and any(ch.isdigit() for ch in cand):
+                do_no = cand
+                break
+        if do_no:
+            break
+
+    # Fallback: 5-6 digit standalone number inside meta_section not matching phone/postal
+    if not do_no:
+        for m in re.finditer(r"\b(\d{5,7})\b", meta_section):
+            cand = m.group(1)
+            if cand not in ignore_nums:
+                do_no = cand
+                break
+
+    # P.O. No.
+    po_no = ""
+    m_po = re.search(r"P\.?O\.?\s*No\.?\s*[:\-]?\s*([A-Z0-9\-\/]+)", meta_section, re.IGNORECASE)
+    if m_po and m_po.group(1).upper() not in ("TERMS", "TERM", "DATE", "C.O.D", "C.O0.D", "COD") and any(ch.isdigit() for ch in m_po.group(1)):
+        po_no = m_po.group(1).strip()
+
+    # Date
+    order_date = ""
+    m_date = re.search(r"\b(\d{1,2}[./-]\d{1,2}[./-]\d{2,4})\b", meta_section)
+    if not m_date:
+        m_date = re.search(r"\b(\d{1,2}[./-]\d{1,2}[./-]\d{2,4})\b", joined)
+    if m_date:
+        order_date = m_date.group(1)
+
+    # Terms
+    terms = "C.O.D"
+    if re.search(r"\bC\s*\W?\s*[O0]{1,2}\s*\W?\s*D\b", joined, re.IGNORECASE):
+        terms = "C.O.D"
+    else:
+        m_terms = re.search(r"Terms?\s*[:\-]?\s*([A-Za-z0-9.\s]{2,20})", meta_section, re.IGNORECASE)
+        if m_terms:
+            candidate = m_terms.group(1).strip().splitlines()[0].strip()
+            if candidate and "DUE" not in candidate.upper():
+                terms = candidate
+
+    # Attn
+    customer_attn = ""
+    m_attn = re.search(r"Attn\s*[:=\-]?\s*([^\n]+)", joined, re.IGNORECASE)
+    if m_attn:
+        customer_attn = re.sub(r"^[:=\-\s]+", "", m_attn.group(1)).strip()
+
+    # Customer Name: check known directory first, then company suffixes
+    company_name = settings.get("company_name", "MECPRO PTE LTD").upper()
+    customer_name = ""
+    customer_addr_lines: list[str] = []
+    joined_up = joined.upper()
+    for c in db.list_customers():
+        tokens = [t for t in c["name"].upper().split() if len(t) > 3]
+        if tokens and sum(1 for t in tokens if t in joined_up) >= max(2, len(tokens) - 1):
+            customer_name = c["name"]
+            customer_addr_lines = c.get("address", "").splitlines()
+            if not customer_attn and c.get("attn"):
+                customer_attn = c["attn"]
+            break
+
+    if not customer_name:
+        for idx, ln in enumerate(lines):
+            up = ln.upper()
+            if company_name in up or "DELIVERY ORDER" in up or "LOK YANG" in up:
+                continue
+            if any(suf in up for suf in ("PTE LTD", "SDN BHD", "INC", "CORP", "TRADING", "ENGINEERING", "SERVICES", "TESTING")):
+                # Strip trailing OCR table noise like "[ove ioame"
+                customer_name = re.split(r"\s*[\[\|]", ln)[0].strip()
+                for nxt in lines[idx + 1 : idx + 5]:
+                    nxt_up = nxt.upper()
+                    if any(stop in nxt_up for stop in ("ATTN", "ITEM", "QTY", "DESCRIPTION", "DATE", "DO NO")):
+                        break
+                    customer_addr_lines.append(nxt)
+                break
+
+    # Line items heuristic: look for "<item_no> <qty> <unit> <description...>"
+    line_items: list[dict[str, Any]] = []
+    item_pat = re.compile(r"^\s*(\d{1,2})\s+(\d+(?:\.\d+)?)\s+([A-Za-z]{1,15})\s+(.+)$")
+    desc_buf: list[str] = []
+    current_item: dict[str, Any] | None = None
+    in_table = False
+
+    for ln in lines:
+        up = ln.upper()
+        if "DESCRIPTION" in up or ("ITEM" in up and "QTY" in up):
+            in_table = True
+            continue
+        if any(stop in up for stop in ("PLEASE ACKNOWLEDGE", "RECEIVED BY", "VEHICLE NO", "FOR MECPRO")):
+            break
+        m_item = item_pat.match(ln)
+        if m_item:
+            if current_item:
+                current_item["description"] = "\n".join(desc_buf).strip()
+                line_items.append(current_item)
+            current_item = {
+                "item_no": m_item.group(1),
+                "qty": float(m_item.group(2)),
+                "unit": m_item.group(3),
+                "description": "",
+                "rate": 0.0,
+                "amount": 0.0,
+            }
+            desc_buf = [m_item.group(4).strip()]
+            in_table = True
+        elif in_table and current_item:
+            if up not in ("GST",):
+                desc_buf.append(ln)
+
+    if current_item:
+        current_item["description"] = "\n".join(desc_buf).strip()
+        line_items.append(current_item)
+
+    # Fallback: match against Rate Card keywords if grid lines hid item/qty prefix
+    if not line_items:
+        for r in db.list_rate_card():
+            if r["keyword"].upper() in joined_up:
+                qty_val = 1.0
+                m_qty = re.search(r"(\d+)\s*places", joined, re.IGNORECASE)
+                if m_qty:
+                    qty_val = float(m_qty.group(1))
+                line_items.append(
+                    {
+                        "item_no": "1",
+                        "qty": qty_val,
+                        "unit": r.get("unit") or "pcs",
+                        "description": r.get("description_sample") or r["keyword"],
+                        "rate": 0.0,
+                        "amount": 0.0,
+                        "suggested_rate": float(r["default_rate"]),
+                    }
+                )
+                break
+
+    if not line_items:
+        line_items = [
+            {
+                "item_no": "1",
+                "qty": 1.0,
+                "unit": "pcs",
+                "description": "(Verify extracted items from image)",
+                "rate": 0.0,
+                "amount": 0.0,
+            }
+        ]
+
+    return {
+        "do_no": do_no,
+        "po_no": po_no,
+        "order_date": order_date,
+        "terms": terms,
+        "customer_name": customer_name,
+        "customer_address": "\n".join(customer_addr_lines),
+        "customer_attn": customer_attn,
+        "customer_email": "",
+        "gst_rate": float(settings.get("default_gst_rate", 9.0)),
+        "confidence": 0.65 if do_no or customer_name else 0.4,
+        "line_items": line_items,
+    }
+
+
+def _extract_with_tesseract(img: Image.Image, embedded_text: str, settings: dict[str, str]) -> dict[str, Any]:
+    tesseract_cmd = settings.get("tesseract_cmd", r"C:\Program Files\Tesseract-OCR\tesseract.exe")
+    rot_deg = 0
+    raw_text = embedded_text.strip()
+    if not raw_text:
+        rot_deg, raw_text = _auto_rotate_tesseract(img, tesseract_cmd)
+
+    parsed = _parse_ocr_text_heuristic(raw_text, settings)
+    parsed["rotation_deg"] = rot_deg
+    parsed["raw_ocr_text"] = raw_text
+    parsed["extraction_engine"] = "tesseract-ocr" if not embedded_text else "pdfplumber"
+    return parsed
+
+
+def _compute_due_date(order_date: str, terms: str) -> str:
+    if not order_date:
+        return ""
+    up = (terms or "").upper()
+    if "C.O.D" in up or "COD" in up or "CASH" in up:
+        return order_date
+    m_days = re.search(r"(\d+)\s*(?:DAY|D\b)", up)
+    days = int(m_days.group(1)) if m_days else 0
+    if days <= 0:
+        return order_date
+    for fmt in ("%d.%m.%Y", "%d/%m/%Y", "%d-%m-%Y", "%Y-%m-%d"):
+        try:
+            dt = datetime.strptime(order_date.strip(), fmt) + timedelta(days=days)
+            return dt.strftime(fmt)
+        except ValueError:
+            continue
+    return order_date
+
+
+def _enrich_with_directory_and_rates(data: dict[str, Any], settings: dict[str, str]) -> dict[str, Any]:
+    customers = db.list_customers()
+    rates = db.list_rate_card()
+
+    cust_name = (data.get("customer_name") or "").strip()
+    if cust_name:
+        cust_upper = cust_name.upper()
+        for c in customers:
+            c_up = c["name"].upper()
+            if c_up == cust_upper or c_up in cust_upper or cust_upper in c_up:
+                if not data.get("customer_email") and c.get("email"):
+                    data["customer_email"] = c["email"]
+                if not data.get("customer_address") and c.get("address"):
+                    data["customer_address"] = c["address"]
+                if not data.get("customer_attn") and c.get("attn"):
+                    data["customer_attn"] = c["attn"]
+                if not data.get("terms") and c.get("default_terms"):
+                    data["terms"] = c["default_terms"]
+                break
+
+    for idx, item in enumerate(data.get("line_items", []), start=1):
+        item["item_no"] = str(item.get("item_no") or idx)
+        qty = float(item.get("qty") or 1.0)
+        rate = float(item.get("rate") or 0.0)
+        suggested_rate = float(item.get("suggested_rate") or 0.0)
+        desc = str(item.get("description") or "")
+        if rate <= 0 and desc:
+            desc_up = desc.upper()
+            for r in rates:
+                if r["keyword"].upper() in desc_up:
+                    suggested_rate = float(r["default_rate"])
+                    if not item.get("unit") and r.get("unit"):
+                        item["unit"] = r["unit"]
+                    break
+        item["qty"] = qty
+        item["rate"] = rate
+        item["suggested_rate"] = suggested_rate
+        item["amount"] = round(qty * rate, 2)
+
+    if not data.get("invoice_no"):
+        data["invoice_no"] = data.get("do_no", "")
+    if not data.get("order_date"):
+        data["order_date"] = datetime.now().strftime("%d.%m.%Y")
+    if not data.get("terms"):
+        data["terms"] = "C.O.D"
+    if not data.get("due_date"):
+        data["due_date"] = _compute_due_date(data["order_date"], data["terms"])
+    if not data.get("gst_rate"):
+        data["gst_rate"] = float(settings.get("default_gst_rate", 9.0))
+    return data
+
+
+def extract_delivery_order(file_path: Path) -> dict[str, Any]:
+    """Extract DO/SO fields using Vision LLM (primary) with Tesseract/PDF fallback."""
+    settings = db.get_settings()
+    provider = (settings.get("ocr_provider") or "auto").lower()
+    img, embedded_text = _load_document_image(file_path)
+
+    result: dict[str, Any] | None = None
+    last_error = ""
+
+    if provider in ("auto", "openai") and os.getenv("OPENAI_API_KEY"):
+        try:
+            result = _extract_with_openai(img, settings)
+        except Exception as exc:
+            last_error = str(exc)
+
+    if (IS_VERCEL or DEMO_MODE) and result is None:
+        detail = last_error or "Vision OCR did not return an extraction."
+        raise RuntimeError(f"Serverless Vision OCR failed: {detail[:200]}")
+
+    if result is None:
+        try:
+            result = _extract_with_tesseract(img, embedded_text, settings)
+            if last_error:
+                result["notes"] = f"Vision fallback used ({last_error[:120]})"
+        except Exception as exc:
+            result = {
+                "do_no": "",
+                "po_no": "",
+                "order_date": datetime.now().strftime("%d.%m.%Y"),
+                "terms": "C.O.D",
+                "customer_name": "",
+                "customer_address": "",
+                "customer_attn": "",
+                "customer_email": "",
+                "gst_rate": float(settings.get("default_gst_rate", 9.0)),
+                "confidence": 0.0,
+                "rotation_deg": 0,
+                "extraction_engine": "manual",
+                "raw_ocr_text": "",
+                "notes": f"Auto-extraction error: {exc}",
+                "line_items": [
+                    {"item_no": "1", "qty": 1, "unit": "pcs", "description": "", "rate": 0.0, "amount": 0.0}
+                ],
+            }
+
+    return _enrich_with_directory_and_rates(result, settings)

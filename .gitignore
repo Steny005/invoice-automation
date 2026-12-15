@@ -1,0 +1,12 @@
+.env
+__pycache__/
+*.pyc
+data/desktop_profile/
+data/*.db
+data/uploads/
+data/invoices/
+data/outbox/
+node_modules/
+venv/
+.venv/
+.vercel/
