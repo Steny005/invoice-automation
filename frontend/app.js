@@ -345,8 +345,8 @@ function renderLineItemRows(items) {
     const qty = Number(it.qty ?? 1);
     const rate = Number(it.rate ?? 0);
     const sugg = Number(it.suggested_rate ?? 0);
-    const ratePh = sugg > 0 ? sugg.toFixed(2) : "0.00";
-    const amtPh = (qty * (sugg > 0 ? sugg : 0)).toFixed(2);
+    const ratePh = "-";
+    const amtPh = "-";
     const rateVal = rate > 0 ? rate : "";
     const amtVal = rate > 0 ? (qty * rate).toFixed(2) : "";
 
@@ -392,7 +392,7 @@ function recalcTotals() {
       if (rawRate === "") {
         hasMissingRate = true;
         tr.querySelector(".li-amt").value = "";
-        tr.querySelector(".li-amt").placeholder = (qty * sugg).toFixed(2);
+        tr.querySelector(".li-amt").placeholder = "-";
         suggSubtotal += qty * sugg;
       } else {
         const rate = parseFloat(rawRate || 0);
@@ -517,10 +517,12 @@ $("btnApproveOrder").addEventListener("click", async () => {
   if (!state.activeOrder) return;
   const blankRates = Array.from($("editItemsBody").querySelectorAll(".li-rate")).filter((el) => el.value.trim() === "");
   if (blankRates.length) {
-    const firstPh = blankRates[0].placeholder;
-    if (parseFloat(firstPh) > 0 && confirm(`Unit rate is empty. Apply S$ ${firstPh} for the invoice?`)) {
+    const suggOf = (el) => parseFloat(el.closest("tr").dataset.suggestedRate || 0);
+    const firstSugg = blankRates.map(suggOf).find((v) => v > 0);
+    if (firstSugg && confirm(`Unit rate is empty. Apply S$ ${firstSugg.toFixed(2)} for the invoice?`)) {
       blankRates.forEach((el) => {
-        if (parseFloat(el.placeholder) > 0) el.value = el.placeholder;
+        const v = suggOf(el);
+        if (v > 0) el.value = v.toFixed(2);
       });
       recalcTotals();
     }
