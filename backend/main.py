@@ -250,11 +250,12 @@ async def ingest_do(
     received_time: str = Form(""),
     attachment_name: str = Form(""),
 ) -> dict[str, Any]:
-    """Create an order from a DO that n8n already OCR'd + structured (Zoho Mail -> OCR.space -> Groq).
+    """Create an order from a DO attachment that n8n fetched from Zoho Mail.
 
-    Unlike /api/orders/upload, no OCR/LLM runs here: the fields come in the form. The order always
-    lands as "pending" (Needs review); if n8n reported a failure, the reason goes in the notes so the
-    user can fill the order in by hand. Re-sending the same mail attachment returns the existing order.
+    The portal's own extractor (vision model first) reads the attachment. The fields n8n extracted
+    (OCR.space + Groq) are only used if the portal extractor cannot read the file. The order always
+    lands as "pending" (Needs review); any extraction problem goes in the notes so the user can fill
+    the order in by hand. Re-sending the same mail attachment returns the existing order.
     """
     require_serverless_blob()
     orig_name = Path(attachment_name or file.filename or "delivery_order.pdf").name
@@ -297,27 +298,24 @@ async def ingest_do(
     elif not problems:
         problems.append("No extracted data received")
 
-    n8n_has_data = bool(str(parsed.get("customer_name") or "").strip() or str(parsed.get("do_number") or "").strip()
-                        or any(isinstance(i, dict) and str(i.get("description") or "").strip() for i in parsed.get("items") or []))
-    if problems or not n8n_has_data:
-        # n8n's OCR/LLM gave nothing usable (e.g. phone photo over OCR.space's 1 MB limit, or sideways).
-        # Fall back to the portal's own extractor: it resizes, auto-rotates and has a vision-model backup.
-        fallback = _portal_extract(payload, ext)
-        if fallback is not None:
-            reason = "; ".join(problems) or "n8n extraction was empty"
-            notes = f"Ingested from Zoho Mail via n8n (from {sender_email or 'unknown'}). n8n extraction not usable ({reason[:150]}); portal extractor used."
-            if fallback.get("notes"):
-                notes += " " + str(fallback["notes"])
-            fallback.update({
-                "source": "email", "source_filename": orig_name, "image_path": image_url,
-                "email_subject": subject, "email_from": sender_email, "status": "pending", "notes": notes,
-            })
-            order = db.create_order(fallback)
-            if external_ref:
-                db.set_order_external_ref(order["id"], external_ref)
-                order["external_ref"] = external_ref
-            return {**order, "duplicate": False}
+    # The portal's own extractor is tried first: it reads the page with a vision model, which keeps
+    # every table row separate. n8n's OCR-text extraction is only used if the portal cannot read it.
+    portal = _portal_extract(payload, ext)
+    if portal is not None:
+        notes = f"Ingested from Zoho Mail via n8n (from {sender_email or 'unknown'}); read by the portal extractor."
+        if portal.get("notes"):
+            notes += " " + str(portal["notes"])
+        portal.update({
+            "source": "email", "source_filename": orig_name, "image_path": image_url,
+            "email_subject": subject, "email_from": sender_email, "status": "pending", "notes": notes,
+        })
+        order = db.create_order(portal)
+        if external_ref:
+            db.set_order_external_ref(order["id"], external_ref)
+            order["external_ref"] = external_ref
+        return {**order, "duplicate": False}
 
+    # Portal extractor could not read it: use what n8n extracted (OCR.space + Groq).
     line_items = []
     for item in parsed.get("items") or []:
         if not isinstance(item, dict):

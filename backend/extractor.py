@@ -51,7 +51,7 @@ Rules:
 - "do_no": Delivery Order No. or Sales Order No.
 - "order_date": preserve date string as printed (e.g. "10.12.2026").
 - "terms": e.g. "C.O.D", "Net 30", etc.
-- For "line_items": extract every item row. Preserve multi-line item descriptions separated by "\\n", excluding standalone footer tax word "GST" if it's just a stamp/note unless part of item spec. If unit price/rate or amount is NOT printed on the DO, set rate=0.0 and amount=0.0.
+- For "line_items": one entry per row of the items table (use the item-number and Qty columns to see where each row starts; a description wrapping over several lines is still ONE row; never merge two rows or split one). Extract every item row. Preserve multi-line item descriptions separated by "\\n", excluding standalone footer tax word "GST" if it's just a stamp/note unless part of item spec. If unit price/rate or amount is NOT printed on the DO, set rate=0.0 and amount=0.0.
 - Return ONLY JSON, no markdown fences or commentary."""
 
 
@@ -213,7 +213,8 @@ Rules:
 - customer_* is the company the goods were delivered to (NOT the supplier in the letterhead, e.g. the issuing company whose Tel/GST Reg No appear at the top).
 - customer_address: address lines joined with "\\n". customer_attn: the name after "Attn :" without the prefix.
 - do_no: the DO / SO number only. order_date exactly as printed (e.g. 10.12.2026). terms as printed (e.g. C.O.D); fix obvious OCR slips like "C.0.D" -> "C.O.D".
-- line_items: every item row; keep multi-line descriptions joined with "\\n"; drop stamps and lone words like "GST".
+- line_items: one entry per ROW of the items table. Use the Item / S/No column (1, 2, 3 ...) and the Qty column to see where each row starts: a new item number or a new quantity means a new row. A description that wraps over several lines belongs to ONE row; join its lines with "\\n". Never merge two rows into one item and never split one row into two. Count the rows before answering and make sure line_items has the same number.
+- Drop stamps, signatures and lone words like "GST".
 - qty must be a number. rate and amount only if printed, else 0.0. Use "" for anything missing.
 - Return ONLY JSON, no commentary."""
 
@@ -657,7 +658,7 @@ def _enrich_with_directory_and_rates(data: dict[str, Any], settings: dict[str, s
 
 
 def extract_delivery_order(file_path: Path) -> dict[str, Any]:
-    """Extract DO/SO fields: PDF text -> OCR.space + text model -> vision model -> Tesseract, whichever is set up."""
+    """Extract DO/SO fields: vision model -> PDF text -> OCR.space + text model -> Tesseract, whichever is set up."""
     settings = db.get_settings()
     provider = (settings.get("ocr_provider") or "auto").lower()
     img, embedded_text = _load_document_image(file_path)
@@ -665,15 +666,17 @@ def extract_delivery_order(file_path: Path) -> dict[str, Any]:
     result: dict[str, Any] | None = None
     last_error = ""
 
-    # A software-made PDF already carries its text: structure it directly, no OCR at all.
-    if embedded_text.strip() and len(embedded_text.strip()) > 80:
-        try:
-            result = _extract_with_text_llm(embedded_text, settings)
-            result["raw_ocr_text"] = embedded_text
-            result.setdefault("rotation_deg", 0)
-            result["extraction_engine"] = "pdftext+" + result["extraction_engine"].split("+", 1)[-1]
-        except Exception as exc:
-            last_error = str(exc)
+    # A software-made PDF already carries its text: it can be structured without OCR.
+    def try_pdftext() -> None:
+        nonlocal result, last_error
+        if result is None and embedded_text.strip() and len(embedded_text.strip()) > 80:
+            try:
+                result = _extract_with_text_llm(embedded_text, settings)
+                result["raw_ocr_text"] = embedded_text
+                result.setdefault("rotation_deg", 0)
+                result["extraction_engine"] = "pdftext+" + result["extraction_engine"].split("+", 1)[-1]
+            except Exception as exc:
+                last_error = (last_error + "; " if last_error else "") + str(exc)
 
     # Order of readers. Default ("auto"): fast OCR first (OCR.space -> text -> one small text-model call),
     # then a vision model only if OCR.space is unavailable or failed.
@@ -698,16 +701,21 @@ def extract_delivery_order(file_path: Path) -> dict[str, Any]:
             try:
                 result = _extract_with_openai(img, settings)
                 if last_error:
-                    result["notes"] = f"OCR.space failed ({last_error[:100]}); vision model used"
+                    result["notes"] = f"Earlier reader failed ({last_error[:100]}); vision model used"
             except Exception as exc:
                 last_error = (last_error + "; " if last_error else "") + str(exc)
 
-    if provider in ("openai", "anthropic", "claude", "vision"):
-        try_vision()
+    # Default ("auto"): a vision model reads the page itself. It sees the table lines, so it keeps
+    # every item row separate. OCR text loses those lines, and the text model can then merge a
+    # multi-line description into the next row. OCR.space + text model stays as the fallback.
+    if provider == "ocrspace":
+        try_pdftext()
         try_ocrspace()
-    else:  # auto, ocrspace
-        try_ocrspace()
         try_vision()
+    else:  # auto, vision, openai, anthropic, claude
+        try_vision()
+        try_pdftext()
+        try_ocrspace()
 
     if (IS_VERCEL or DEMO_MODE) and result is None and not tesseract_available(settings):
         detail = last_error or "Vision OCR did not return an extraction."

@@ -18,6 +18,10 @@ PNG = (ROOT / "samples").glob("*.jpg")
 
 def run_tests() -> None:
     client = TestClient(app)
+    import backend.main as main_mod
+    real_portal = main_mod._portal_extract
+    # Default for these tests: the portal extractor cannot read the file, so n8n's data is used.
+    main_mod._portal_extract = lambda payload, ext: None
     sample = next(PNG).read_bytes()
     msg_id = f"17{uuid.uuid4().int % 10**16:016d}"  # Zoho-style long id, kept as string
 
@@ -78,23 +82,21 @@ def run_tests() -> None:
     assert len(o3["line_items"]) == 1
     print("[3] failed extraction stored for manual review")
 
-    # 3b. n8n failed but the portal extractor can read the file -> its data is used
-    import backend.main as main_mod
-    real = main_mod._portal_extract
+    # 3b. Portal extractor can read the file -> its data wins, even over good n8n data
     main_mod._portal_extract = lambda payload, ext: {
         "do_no": "777", "customer_name": "Fallback Customer Pte Ltd", "extraction_engine": "ocrspace+groq",
         "raw_ocr_text": "DO 777", "line_items": [{"description": "Widget", "qty": 3, "rate": 10.0}],
     }
     try:
-        r3b = client.post("/api/orders/ingest", data={**bad, "zoho_message_id": msg_id + "7"}, files=files)
+        r3b = client.post("/api/orders/ingest", data={**form, "zoho_message_id": msg_id + "7"}, files=files)
     finally:
-        main_mod._portal_extract = real
+        main_mod._portal_extract = lambda payload, ext: None
     assert r3b.status_code == 200, r3b.text
     o3b = r3b.json()
     assert o3b["do_no"] == "777" and o3b["customer_name"] == "Fallback Customer Pte Ltd", o3b
-    assert o3b["subtotal"] == 30.0 and "portal extractor used" in o3b["notes"]
+    assert o3b["subtotal"] == 30.0 and "read by the portal extractor" in o3b["notes"]
     assert o3b["source"] == "email" and o3b["email_from"] == "buyer@example.com"
-    print("[3b] portal extractor fallback used when n8n extraction fails")
+    print("[3b] portal extractor result preferred over n8n data")
 
     # 4. Broken JSON from the LLM
     r4 = client.post("/api/orders/ingest", data={**form, "zoho_message_id": msg_id + "8", "extracted_json": "{oops"}, files=files)
@@ -115,6 +117,7 @@ def run_tests() -> None:
 
     for oid in (o["id"], o3["id"], o3b["id"], r4.json()["id"]):
         client.delete(f"/api/orders/{oid}")
+    main_mod._portal_extract = real_portal
     print("ALL INGEST TESTS PASSED")
 
 
