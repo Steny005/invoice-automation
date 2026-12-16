@@ -110,11 +110,12 @@ def _extract_with_openai(img: Image.Image, settings: dict[str, str]) -> dict[str
         raise RuntimeError("OPENAI_API_KEY not configured")
 
     b64 = _pil_to_base64_jpeg(img)
-    client = OpenAI(api_key=api_key, timeout=float(os.getenv("OPENAI_TIMEOUT", "90")), max_retries=0)
+    # Per-call limit: a hung free-tier model should hand over to the next model quickly.
+    client = OpenAI(api_key=api_key, timeout=float(os.getenv("VISION_TIMEOUT", "25")), max_retries=0)
     model = settings.get("openai_model") or "gpt-4o-mini"
     # Models to try in order: the main one, then any comma-separated fallbacks
-    # (e.g. OPENAI_FALLBACK_MODELS=gemini-3.1-flash-lite). Each is tried twice
-    # with a short pause, so a busy free-tier model does not stall the demo.
+    # (e.g. OPENAI_FALLBACK_MODELS=gemini-3.1-flash-lite). A model that answers "busy" gets one
+    # retry after a short pause; a model that times out (VISION_TIMEOUT, default 25 s) is skipped.
     fallbacks = [m.strip() for m in os.getenv("OPENAI_FALLBACK_MODELS", "").split(",") if m.strip()]
     retry_wait = float(os.getenv("OCR_RETRY_SECONDS", "4"))
     messages = [
@@ -140,10 +141,12 @@ def _extract_with_openai(img: Image.Image, settings: dict[str, str]) -> dict[str
             except Exception as exc:  # 429 / 503 / timeout / 404 for a bad model name
                 last_exc = exc
                 status = getattr(exc, "status_code", None)
-                if status == 404:
-                    break  # model name unknown: no point retrying it
-                if attempt == 0:
+                # Only a quick "busy" answer (429 / 5xx) is worth one more try on the same model.
+                # A timeout or unknown model goes straight to the next model instead of waiting again.
+                if attempt == 0 and status in (429, 500, 502, 503, 504):
                     time.sleep(retry_wait)
+                    continue
+                break
     raise RuntimeError(str(last_exc) if last_exc else "Vision model gave no answer")
 
 
