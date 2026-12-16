@@ -158,6 +158,15 @@ def init_db() -> None:
             if "suggested_rate" not in cols:
                 conn.execute("ALTER TABLE line_items ADD COLUMN suggested_rate REAL DEFAULT 0.0")
 
+        # external_ref: unique key of an order ingested from outside (e.g. "zoho:<messageId>:<file>"),
+        # used so the n8n ingest webhook never creates the same order twice.
+        if is_postgres():
+            conn.execute("ALTER TABLE orders ADD COLUMN IF NOT EXISTS external_ref TEXT DEFAULT ''")
+        else:
+            order_cols = [r["name"] for r in conn.execute("PRAGMA table_info(orders)").fetchall()]
+            if "external_ref" not in order_cols:
+                conn.execute("ALTER TABLE orders ADD COLUMN external_ref TEXT DEFAULT ''")
+
         # Seed default settings without overwriting existing user changes
         for k, v in DEFAULT_SETTINGS.items():
             conn.execute(
@@ -258,6 +267,23 @@ def get_order(order_id: int) -> dict[str, Any] | None:
         if not row:
             return None
         return _hydrate_order(conn, row)
+
+
+def find_order_by_external_ref(external_ref: str) -> dict[str, Any] | None:
+    if not external_ref:
+        return None
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT * FROM orders WHERE external_ref = ? ORDER BY id LIMIT 1", (external_ref,)
+        ).fetchone()
+        if not row:
+            return None
+        return _hydrate_order(conn, row)
+
+
+def set_order_external_ref(order_id: int, external_ref: str) -> None:
+    with get_conn() as conn:
+        conn.execute("UPDATE orders SET external_ref = ? WHERE id = ?", (external_ref, order_id))
 
 
 def compute_totals(line_items: list[dict[str, Any]], gst_rate: float) -> tuple[float, float, float]:

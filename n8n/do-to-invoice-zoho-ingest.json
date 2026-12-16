@@ -1,0 +1,586 @@
+{
+  "name": "DO to Invoice - Zoho Mail Ingest",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 3
+            }
+          ]
+        }
+      },
+      "name": "Schedule Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "id": "a1b2c3d4-0000-4000-8000-000000000001",
+      "position": [
+        0,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// =====================================================================\n// CONFIG - replace every YOUR_... placeholder after importing.\n// Zoho data centre: use the domain you sign in at. Examples:\n//   https://accounts.zoho.com  / https://mail.zoho.com      (US / global)\n//   https://accounts.zoho.in   / https://mail.zoho.in       (India)\n//   https://accounts.zoho.eu   / https://mail.zoho.eu       (Europe)\n//   https://accounts.zoho.com.au / https://mail.zoho.com.au (Australia)\n//   (.sg or another suffix if that is what your Zoho login shows)\n// accounts + mail domains MUST use the same suffix.\n// =====================================================================\nreturn [{\n  json: {\n    zoho_accounts_base: \"https://accounts.zoho.com\",\n    zoho_mail_base: \"https://mail.zoho.com\",\n    zoho_client_id: \"YOUR_ZOHO_CLIENT_ID\",\n    zoho_client_secret: \"YOUR_ZOHO_CLIENT_SECRET\",\n    zoho_refresh_token: \"YOUR_ZOHO_REFRESH_TOKEN\",\n    zoho_account_id: \"YOUR_ZOHO_ACCOUNT_ID\",\n    ocr_space_api_key: \"YOUR_OCR_SPACE_API_KEY\",\n    groq_api_key: \"YOUR_GROQ_API_KEY\",\n    groq_model: \"llama-3.3-70b-versatile\",\n    default_currency: \"USD\",            // used when the DO shows no currency (e.g. \"INR\")\n    portal_ingest_url: \"http://localhost:8000/api/orders/ingest\",\n    own_sender_email: \"contact@cristus.sg\"\n  }\n}];"
+      },
+      "name": "Config",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "notes": "Replace YOUR_... values. Zoho region: .com / .in / .eu / .com.au / .sg",
+      "notesInFlow": true,
+      "id": "a1b2c3d4-0000-4000-8000-000000000002",
+      "position": [
+        240,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Config').first().json.zoho_accounts_base }}/oauth/v2/token",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "grant_type",
+              "value": "refresh_token"
+            },
+            {
+              "name": "client_id",
+              "value": "={{ $('Config').first().json.zoho_client_id }}"
+            },
+            {
+              "name": "client_secret",
+              "value": "={{ $('Config').first().json.zoho_client_secret }}"
+            },
+            {
+              "name": "refresh_token",
+              "value": "={{ $('Config').first().json.zoho_refresh_token }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "name": "Refresh Zoho Token",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "id": "a1b2c3d4-0000-4000-8000-000000000003",
+      "position": [
+        480,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $('Config').first().json.zoho_mail_base }}/api/accounts/{{ $('Config').first().json.zoho_account_id }}/messages/view",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "status",
+              "value": "unread"
+            },
+            {
+              "name": "limit",
+              "value": "20"
+            }
+          ]
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Zoho-oauthtoken {{ $('Refresh Zoho Token').first().json.access_token }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "name": "List Unread Zoho Mails",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "id": "a1b2c3d4-0000-4000-8000-000000000004",
+      "position": [
+        720,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Keep only unread \"delivery order\" mails with attachments, not sent by us.\nconst cfg = $('Config').first().json;\nconst own = String(cfg.own_sender_email || '').toLowerCase().trim();\n// Demo-friendly match: \"delivery order\" anywhere (any case), a standalone uppercase \"DO\"/\"D.O\",\n// or \"do\" followed by a number (e.g. \"do-123\", \"DO#45\"). Plain English \"do\" (\"what do you think\") is ignored.\nconst isDeliveryOrder = s => /delivery[\\s_-]*order/i.test(s) || /\\bD\\.?O\\b/.test(s) || /\\bd\\.?o[\\s#:.\\-]*\\d/i.test(s);\nconst out = [];\n\nfor (const item of $input.all()) {\n  const body = item.json || {};\n  const code = body.status && body.status.code;\n  if (code !== undefined && Number(code) !== 200) {\n    throw new Error('Zoho list messages failed: ' + JSON.stringify(body.status));\n  }\n  const mails = Array.isArray(body.data) ? body.data : [];\n  for (const m of mails) {\n    const from = String(m.fromAddress || m.sender || '').toLowerCase();\n    if (own && from.includes(own)) continue;              // our own outgoing invoices\n\n    const has = m.hasAttachment;                           // Zoho returns \"1\"/\"0\"\n    const hasAttachment = has === true || has === 1 || String(has).toLowerCase() === '1' || String(has).toLowerCase() === 'true';\n    if (!hasAttachment) continue;\n\n    const subject = String(m.subject || '').replace(/\\s+/g, ' ').trim();\n    if (!isDeliveryOrder(subject)) continue;\n\n    out.push({\n      json: {\n        messageId: String(m.messageId),                    // keep as string (IDs exceed JS safe int)\n        folderId: String(m.folderId || ''),\n        subject,\n        fromAddress: m.fromAddress || m.sender || '',\n        receivedTime: m.receivedTime || null\n      }\n    });\n  }\n}\nreturn out;"
+      },
+      "name": "Filter Delivery Order Emails",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "id": "a1b2c3d4-0000-4000-8000-000000000005",
+      "position": [
+        960,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $('Config').first().json.zoho_mail_base }}/api/accounts/{{ $('Config').first().json.zoho_account_id }}/folders/{{ $json.folderId }}/messages/{{ $json.messageId }}/attachmentinfo",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Zoho-oauthtoken {{ $('Refresh Zoho Token').first().json.access_token }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "name": "Get Attachment Metadata",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "id": "a1b2c3d4-0000-4000-8000-000000000006",
+      "position": [
+        1200,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Expand each message's attachment list; keep PDF / JPG / JPEG / PNG only.\nconst out = [];\n$input.all().forEach((item, i) => {\n  const parent = $('Filter Delivery Order Emails').itemMatching(i).json;\n  const d = (item.json && item.json.data) || {};\n  const atts = Array.isArray(d.attachments) ? d.attachments : (Array.isArray(d) ? d : []);\n  for (const a of atts) {\n    const name = String(a.attachmentName || a.fileName || '').trim();\n    if (!/\\.(pdf|jpe?g|png)$/i.test(name)) continue;\n    out.push({\n      json: {\n        messageId: parent.messageId,\n        folderId: parent.folderId,\n        subject: parent.subject,\n        fromAddress: parent.fromAddress,\n        receivedTime: parent.receivedTime,\n        attachmentId: String(a.attachmentId),\n        attachmentName: name\n      },\n      pairedItem: { item: i }\n    });\n  }\n});\nreturn out;"
+      },
+      "name": "Filter Allowed Attachments",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "id": "a1b2c3d4-0000-4000-8000-000000000007",
+      "position": [
+        1440,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $('Config').first().json.zoho_mail_base }}/api/accounts/{{ $('Config').first().json.zoho_account_id }}/folders/{{ $json.folderId }}/messages/{{ $json.messageId }}/attachments/{{ $json.attachmentId }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Zoho-oauthtoken {{ $('Refresh Zoho Token').first().json.access_token }}"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "file",
+              "outputPropertyName": "data"
+            }
+          }
+        }
+      },
+      "name": "Download Attachment Binary",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "id": "a1b2c3d4-0000-4000-8000-000000000008",
+      "position": [
+        1680,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.ocr.space/parse/image",
+        "sendBody": true,
+        "contentType": "multipart-form-data",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $('Config').first().json.ocr_space_api_key }}"
+            },
+            {
+              "name": "OCREngine",
+              "value": "2"
+            },
+            {
+              "name": "isTable",
+              "value": "true"
+            },
+            {
+              "name": "filetype",
+              "value": "={{ ($('Filter Allowed Attachments').item.json.attachmentName.split('.').pop() || '').toUpperCase().replace('JPEG', 'JPG') }}"
+            },
+            {
+              "parameterType": "formBinaryData",
+              "name": "file",
+              "inputDataFieldName": "data"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 120000
+        }
+      },
+      "name": "OCR.space Text Extraction",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "onError": "continueRegularOutput",
+      "id": "a1b2c3d4-0000-4000-8000-000000000009",
+      "position": [
+        1920,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Join OCR.space pages into one text block and flag failures.\nconst r = $json || {};\nconst meta = $('Filter Allowed Attachments').item.json;\nlet errMsg = '';\nif (r.error) {\n  errMsg = typeof r.error === 'string' ? r.error : (r.error.message || JSON.stringify(r.error));\n}\nconst pages = Array.isArray(r.ParsedResults) ? r.ParsedResults : [];\nconst rawOcrText = pages.map(p => (p && p.ParsedText) ? String(p.ParsedText) : '').join('\\n').trim();\nconst isErr = r.IsErroredOnProcessing === true || String(r.IsErroredOnProcessing).toLowerCase() === 'true';\nif (isErr && !errMsg) {\n  errMsg = [].concat(r.ErrorMessage || []).join('; ') || String(r.ErrorDetails || '') || 'OCR.space reported an error';\n}\nconst ocrErrored = isErr || !!errMsg || !rawOcrText;\nif (ocrErrored && !errMsg) errMsg = 'OCR returned no text';\n\nreturn { json: { ...meta, rawOcrText, ocrErrored, ocrErrorMessage: ocrErrored ? errMsg : '' } };",
+        "mode": "runOnceForEachItem"
+      },
+      "name": "Combine OCR Text",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "id": "a1b2c3d4-0000-4000-8000-000000000010",
+      "position": [
+        2160,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.groq.com/openai/v1/chat/completions",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $('Config').first().json.groq_api_key }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ model: $('Config').first().json.groq_model || 'llama-3.3-70b-versatile', temperature: 0, response_format: { type: 'json_object' }, messages: [ { role: 'system', content: \"You extract data from OCR text of a delivery order (DO). Reply with ONLY one JSON object, no prose, no markdown. Use exactly these keys: customer_name (string, the customer or consignee company/person; empty string if unknown), customer_email (string or null), do_number (string or null, the delivery order / DO number), currency (string, ISO 4217 code such as USD, SGD or INR; if no currency is shown use DEFAULT_CURRENCY), items (array; each element is an object with description (string), quantity (number) and unit_price (number, 0 if not shown)). Do not invent values. Numbers must be plain JSON numbers without currency symbols or thousands separators.\".replace('DEFAULT_CURRENCY', $('Config').first().json.default_currency || 'USD') }, { role: 'user', content: $json.rawOcrText || '(no text extracted)' } ] }) }}",
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "name": "Groq Structured Extraction",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "onError": "continueRegularOutput",
+      "id": "a1b2c3d4-0000-4000-8000-000000000011",
+      "position": [
+        2400,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Build the payload for FastAPI and re-attach the original file as binary \"data\".\nconst meta = $('Combine OCR Text').item.json;\nconst cfg = $('Config').first().json;\nconst dl = $('Download Attachment Binary').item;\nconst g = $json || {};\n\nlet status = 'needs_review';\nlet error_message = '';\nlet extracted = null;\n\nif (meta.ocrErrored) {\n  status = 'failed';\n  error_message = 'OCR failed: ' + meta.ocrErrorMessage;\n} else {\n  try {\n    if (g.error) throw new Error('Groq request failed: ' + (g.error.message || JSON.stringify(g.error)));\n    const content = g.choices && g.choices[0] && g.choices[0].message && g.choices[0].message.content;\n    if (!content) throw new Error('Groq returned no content');\n    const txt = String(content).trim().replace(/^```(?:json)?\\s*/i, '').replace(/\\s*```$/, '');\n    const p = JSON.parse(txt);\n    if (!p || typeof p !== 'object' || Array.isArray(p)) throw new Error('Groq output is not a JSON object');\n    const num = v => { const n = Number(String(v ?? '').replace(/[^0-9.\\-]/g, '')); return Number.isFinite(n) ? n : 0; };\n    const str = v => (v === null || v === undefined || String(v).trim() === '') ? null : String(v).trim();\n    extracted = {\n      customer_name: str(p.customer_name) || '',\n      customer_email: str(p.customer_email),\n      do_number: str(p.do_number),\n      currency: (str(p.currency) || cfg.default_currency || 'USD').toUpperCase(),\n      items: (Array.isArray(p.items) ? p.items : [])\n        .filter(it => it && typeof it === 'object')\n        .map(it => ({ description: String(it.description || '').trim(), quantity: num(it.quantity), unit_price: num(it.unit_price) }))\n        .filter(it => it.description)\n    };\n  } catch (e) {\n    status = 'failed';\n    error_message = 'Extraction failed: ' + e.message;\n  }\n}\n\nconst out = {\n  json: {\n    zoho_message_id: meta.messageId,\n    sender_email: meta.fromAddress,\n    subject: meta.subject,\n    received_time: meta.receivedTime ? String(meta.receivedTime) : '',\n    attachment_name: meta.attachmentName,\n    raw_ocr_text: meta.rawOcrText || '',\n    extracted_json: extracted ? JSON.stringify(extracted) : '',\n    status,\n    error_message\n  }\n};\n\nif (dl && dl.binary && dl.binary.data) {\n  const ext = meta.attachmentName.split('.').pop().toLowerCase();\n  const mime = ext === 'pdf' ? 'application/pdf' : ext === 'png' ? 'image/png' : 'image/jpeg';\n  out.binary = { data: { ...dl.binary.data, fileName: meta.attachmentName, mimeType: dl.binary.data.mimeType || mime } };\n} else {\n  throw new Error('Original attachment binary missing for message ' + meta.messageId);\n}\nreturn out;",
+        "mode": "runOnceForEachItem"
+      },
+      "name": "Prepare Ingest Payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "id": "a1b2c3d4-0000-4000-8000-000000000012",
+      "position": [
+        2640,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Config').first().json.portal_ingest_url }}",
+        "sendBody": true,
+        "contentType": "multipart-form-data",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "zoho_message_id",
+              "value": "={{ $json.zoho_message_id }}"
+            },
+            {
+              "name": "sender_email",
+              "value": "={{ $json.sender_email }}"
+            },
+            {
+              "name": "subject",
+              "value": "={{ $json.subject }}"
+            },
+            {
+              "name": "received_time",
+              "value": "={{ $json.received_time }}"
+            },
+            {
+              "name": "attachment_name",
+              "value": "={{ $json.attachment_name }}"
+            },
+            {
+              "name": "raw_ocr_text",
+              "value": "={{ $json.raw_ocr_text }}"
+            },
+            {
+              "name": "extracted_json",
+              "value": "={{ $json.extracted_json }}"
+            },
+            {
+              "name": "status",
+              "value": "={{ $json.status }}"
+            },
+            {
+              "name": "error_message",
+              "value": "={{ $json.error_message }}"
+            },
+            {
+              "parameterType": "formBinaryData",
+              "name": "file",
+              "inputDataFieldName": "data"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 120000
+        }
+      },
+      "name": "Send to FastAPI Ingest",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "id": "a1b2c3d4-0000-4000-8000-000000000013",
+      "position": [
+        2880,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "PUT",
+        "url": "={{ $('Config').first().json.zoho_mail_base }}/api/accounts/{{ $('Config').first().json.zoho_account_id }}/updatemessage",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Zoho-oauthtoken {{ $('Refresh Zoho Token').first().json.access_token }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ mode: 'markAsRead', messageId: [ $('Prepare Ingest Payload').item.json.zoho_message_id ] }) }}",
+        "options": {}
+      },
+      "name": "Mark Email as Read",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "id": "a1b2c3d4-0000-4000-8000-000000000014",
+      "position": [
+        3120,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## DO -> Invoice (Zoho Mail API ingest)\nEvery 3 min: refresh Zoho token -> list unread mail -> keep 'delivery order' mails with PDF/JPG/PNG -> OCR.space -> Groq JSON -> POST to FastAPI -> mark mail as read.\n\n**Edit the `Config` node first.** Failed OCR/LLM steps still ingest with status=failed; a failed ingest leaves the mail unread so it is retried next run.",
+        "height": 220,
+        "width": 620
+      },
+      "name": "Setup Notes",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "id": "a1b2c3d4-0000-4000-8000-000000000099",
+      "position": [
+        0,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "Schedule Trigger": {
+      "main": [
+        [
+          {
+            "node": "Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Config": {
+      "main": [
+        [
+          {
+            "node": "Refresh Zoho Token",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Refresh Zoho Token": {
+      "main": [
+        [
+          {
+            "node": "List Unread Zoho Mails",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List Unread Zoho Mails": {
+      "main": [
+        [
+          {
+            "node": "Filter Delivery Order Emails",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filter Delivery Order Emails": {
+      "main": [
+        [
+          {
+            "node": "Get Attachment Metadata",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Attachment Metadata": {
+      "main": [
+        [
+          {
+            "node": "Filter Allowed Attachments",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filter Allowed Attachments": {
+      "main": [
+        [
+          {
+            "node": "Download Attachment Binary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Download Attachment Binary": {
+      "main": [
+        [
+          {
+            "node": "OCR.space Text Extraction",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OCR.space Text Extraction": {
+      "main": [
+        [
+          {
+            "node": "Combine OCR Text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Combine OCR Text": {
+      "main": [
+        [
+          {
+            "node": "Groq Structured Extraction",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Groq Structured Extraction": {
+      "main": [
+        [
+          {
+            "node": "Prepare Ingest Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Ingest Payload": {
+      "main": [
+        [
+          {
+            "node": "Send to FastAPI Ingest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send to FastAPI Ingest": {
+      "main": [
+        [
+          {
+            "node": "Mark Email as Read",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "timezone": "Asia/Singapore"
+  },
+  "pinData": {},
+  "active": false,
+  "meta": {
+    "templateCredsSetupCompleted": false
+  }
+}

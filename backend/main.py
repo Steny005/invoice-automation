@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import shutil
 import os
 import mimetypes
@@ -9,7 +10,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -18,7 +19,7 @@ from . import database as db
 from .blob_storage import get_bytes as get_blob_bytes, put_bytes as put_blob_bytes
 from .config import DATABASE_URL, DEMO_MODE, FRONTEND_DIR, INVOICE_DIR, IS_VERCEL, SAMPLES_DIR, UPLOAD_DIR
 from .email_service import poll_imap_inbox, send_invoice_email
-from .extractor import extract_delivery_order, tesseract_available
+from .extractor import _enrich_with_directory_and_rates, extract_delivery_order, tesseract_available
 from .models import (
     ApproveRequest,
     CustomerIn,
@@ -206,6 +207,124 @@ def load_sample_do() -> dict[str, Any]:
         }
     )
     return db.create_order(extracted)
+
+
+INGEST_EXTS = {".jpg", ".jpeg", ".png", ".pdf"}
+
+
+def _num(value: Any) -> float:
+    try:
+        return float(str(value if value is not None else "").replace(",", "").strip() or 0)
+    except ValueError:
+        return 0.0
+
+
+@app.post("/api/orders/ingest")
+async def ingest_do(
+    file: UploadFile = File(...),
+    zoho_message_id: str = Form(""),
+    sender_email: str = Form(""),
+    subject: str = Form(""),
+    raw_ocr_text: str = Form(""),
+    extracted_json: str = Form(""),
+    status: str = Form("needs_review"),
+    error_message: str = Form(""),
+    received_time: str = Form(""),
+    attachment_name: str = Form(""),
+) -> dict[str, Any]:
+    """Create an order from a DO that n8n already OCR'd + structured (Zoho Mail -> OCR.space -> Groq).
+
+    Unlike /api/orders/upload, no OCR/LLM runs here: the fields come in the form. The order always
+    lands as "pending" (Needs review); if n8n reported a failure, the reason goes in the notes so the
+    user can fill the order in by hand. Re-sending the same mail attachment returns the existing order.
+    """
+    require_serverless_blob()
+    orig_name = Path(attachment_name or file.filename or "delivery_order.pdf").name
+    ext = Path(orig_name).suffix.lower()
+    if ext not in INGEST_EXTS:
+        raise HTTPException(status_code=400, detail=f"Unsupported file type: {ext or 'none'} (allowed: pdf, jpg, jpeg, png)")
+
+    external_ref = f"zoho:{zoho_message_id.strip()}:{orig_name}" if zoho_message_id.strip() else ""
+    existing = db.find_order_by_external_ref(external_ref)
+    if existing:
+        return {**existing, "duplicate": True}
+
+    payload = await file.read()
+    if not payload:
+        raise HTTPException(status_code=400, detail="Uploaded file is empty")
+
+    dest_name = f"do_{uuid.uuid4().hex[:8]}_{orig_name}"
+    if IS_VERCEL:
+        blob_key = f"uploads/{dest_name}"
+        put_blob_bytes(blob_key, payload, file.content_type or mimetypes.guess_type(dest_name)[0] or "application/octet-stream")
+        image_url = f"/api/files/{blob_key}"
+    else:
+        (UPLOAD_DIR / dest_name).write_bytes(payload)
+        image_url = f"/uploads/{dest_name}"
+
+    problems: list[str] = []
+    if status.strip().lower() == "failed":
+        problems.append(error_message.strip() or "n8n reported a failed extraction")
+
+    parsed: dict[str, Any] = {}
+    if extracted_json.strip():
+        try:
+            loaded = json.loads(extracted_json)
+            if isinstance(loaded, dict):
+                parsed = loaded
+            else:
+                problems.append("extracted_json is not a JSON object")
+        except json.JSONDecodeError as exc:
+            problems.append(f"extracted_json is not valid JSON: {exc.msg}")
+    elif not problems:
+        problems.append("No extracted data received")
+
+    line_items = []
+    for item in parsed.get("items") or []:
+        if not isinstance(item, dict):
+            continue
+        desc = str(item.get("description") or "").strip()
+        if not desc:
+            continue
+        line_items.append({"description": desc, "qty": _num(item.get("quantity")) or 1.0, "rate": _num(item.get("unit_price"))})
+    if not line_items:
+        line_items = [{"description": "(Verify extracted items from attachment)", "qty": 1.0, "rate": 0.0}]
+
+    data: dict[str, Any] = {
+        "do_no": str(parsed.get("do_number") or "").strip(),
+        "customer_name": str(parsed.get("customer_name") or "").strip(),
+        "customer_email": str(parsed.get("customer_email") or "").strip(),
+        "line_items": line_items,
+    }
+    data = _enrich_with_directory_and_rates(data, db.get_settings())
+
+    notes = [f"Ingested from Zoho Mail via n8n (from {sender_email or 'unknown'}"
+             + (f", received {received_time}" if received_time else "") + ")."]
+    currency = str(parsed.get("currency") or "").strip().upper()
+    if currency:
+        notes.append(f"Currency on DO: {currency}.")
+    if problems:
+        notes.append("Auto-extraction problem: " + "; ".join(problems) + " Please check the attachment and fill in the order.")
+
+    data.update(
+        {
+            "source": "email",
+            "source_filename": orig_name,
+            "image_path": image_url,
+            "email_subject": subject,
+            "email_from": sender_email,
+            "status": "pending",
+            "raw_ocr_text": raw_ocr_text,
+            "extraction_engine": "n8n:ocr.space+groq",
+            "confidence": 0.0 if problems else 0.8,
+            "notes": " ".join(notes),
+        }
+    )
+    order = db.create_order(data)
+    if external_ref:
+        db.set_order_external_ref(order["id"], external_ref)
+        order["external_ref"] = external_ref
+    return {**order, "duplicate": False}
 
 
 @app.put("/api/orders/{order_id}")
