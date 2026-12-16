@@ -78,6 +78,24 @@ def run_tests() -> None:
     assert len(o3["line_items"]) == 1
     print("[3] failed extraction stored for manual review")
 
+    # 3b. n8n failed but the portal extractor can read the file -> its data is used
+    import backend.main as main_mod
+    real = main_mod._portal_extract
+    main_mod._portal_extract = lambda payload, ext: {
+        "do_no": "777", "customer_name": "Fallback Customer Pte Ltd", "extraction_engine": "ocrspace+groq",
+        "raw_ocr_text": "DO 777", "line_items": [{"description": "Widget", "qty": 3, "rate": 10.0}],
+    }
+    try:
+        r3b = client.post("/api/orders/ingest", data={**bad, "zoho_message_id": msg_id + "7"}, files=files)
+    finally:
+        main_mod._portal_extract = real
+    assert r3b.status_code == 200, r3b.text
+    o3b = r3b.json()
+    assert o3b["do_no"] == "777" and o3b["customer_name"] == "Fallback Customer Pte Ltd", o3b
+    assert o3b["subtotal"] == 30.0 and "portal extractor used" in o3b["notes"]
+    assert o3b["source"] == "email" and o3b["email_from"] == "buyer@example.com"
+    print("[3b] portal extractor fallback used when n8n extraction fails")
+
     # 4. Broken JSON from the LLM
     r4 = client.post("/api/orders/ingest", data={**form, "zoho_message_id": msg_id + "8", "extracted_json": "{oops"}, files=files)
     assert r4.status_code == 200 and "not valid JSON" in r4.json()["notes"]
@@ -95,7 +113,7 @@ def run_tests() -> None:
         assert need in paths, need
     print("[6] upload / invoice / email routes intact")
 
-    for oid in (o["id"], o3["id"], r4.json()["id"]):
+    for oid in (o["id"], o3["id"], o3b["id"], r4.json()["id"]):
         client.delete(f"/api/orders/{oid}")
     print("ALL INGEST TESTS PASSED")
 

@@ -219,6 +219,24 @@ def _num(value: Any) -> float:
         return 0.0
 
 
+def _portal_extract(payload: bytes, ext: str) -> dict[str, Any] | None:
+    """Run the portal's normal DO extractor on raw bytes; None if it cannot read the file."""
+    try:
+        with tempfile.NamedTemporaryFile(suffix=ext) as temp_file:
+            temp_file.write(payload)
+            temp_file.flush()
+            result = extract_document(Path(temp_file.name))
+    except Exception:
+        return None
+    if result.get("extraction_engine") == "manual":
+        return None
+    real_items = [i for i in result.get("line_items") or []
+                  if str(i.get("description") or "").strip() and "verify extracted" not in str(i.get("description")).lower()]
+    if not (str(result.get("customer_name") or "").strip() or str(result.get("do_no") or "").strip() or real_items):
+        return None
+    return result
+
+
 @app.post("/api/orders/ingest")
 async def ingest_do(
     file: UploadFile = File(...),
@@ -278,6 +296,27 @@ async def ingest_do(
             problems.append(f"extracted_json is not valid JSON: {exc.msg}")
     elif not problems:
         problems.append("No extracted data received")
+
+    n8n_has_data = bool(str(parsed.get("customer_name") or "").strip() or str(parsed.get("do_number") or "").strip()
+                        or any(isinstance(i, dict) and str(i.get("description") or "").strip() for i in parsed.get("items") or []))
+    if problems or not n8n_has_data:
+        # n8n's OCR/LLM gave nothing usable (e.g. phone photo over OCR.space's 1 MB limit, or sideways).
+        # Fall back to the portal's own extractor: it resizes, auto-rotates and has a vision-model backup.
+        fallback = _portal_extract(payload, ext)
+        if fallback is not None:
+            reason = "; ".join(problems) or "n8n extraction was empty"
+            notes = f"Ingested from Zoho Mail via n8n (from {sender_email or 'unknown'}). n8n extraction not usable ({reason[:150]}); portal extractor used."
+            if fallback.get("notes"):
+                notes += " " + str(fallback["notes"])
+            fallback.update({
+                "source": "email", "source_filename": orig_name, "image_path": image_url,
+                "email_subject": subject, "email_from": sender_email, "status": "pending", "notes": notes,
+            })
+            order = db.create_order(fallback)
+            if external_ref:
+                db.set_order_external_ref(order["id"], external_ref)
+                order["external_ref"] = external_ref
+            return {**order, "duplicate": False}
 
     line_items = []
     for item in parsed.get("items") or []:
