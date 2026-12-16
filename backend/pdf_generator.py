@@ -362,19 +362,14 @@ def render_invoice_html(order: dict[str, Any], settings: dict[str, str]) -> str:
     qr_svg = qr_to_svg(paynow_payload, box_px=84)
 
     items_html = []
-    preview_sub = 0.0
-    using_placeholder_totals = False
     for idx, item in enumerate(order.get("line_items", []), start=1):
         qty = float(item.get("qty") or 0)
         rate = float(item.get("rate") or 0)
-        sugg = float(item.get("suggested_rate") or 0)
-        is_ph = rate <= 0 and sugg > 0
-        disp_rate = sugg if is_ph else rate
-        disp_amt = round(qty * disp_rate, 2)
-        preview_sub += disp_amt
-        if is_ph:
-            using_placeholder_totals = True
-        cls = ' class="r ph"' if is_ph else ' class="r"'
+        # No rate yet: show "-" rather than a suggested/default amount.
+        has_rate = rate > 0
+        rate_txt = _fmt_money(rate) if has_rate else "-"
+        amt_txt = _fmt_money(round(qty * rate, 2)) if has_rate else "-"
+        cls = ' class="r"'
         desc_html = "<br>".join(esc(line) for line in str(item.get("description") or "").splitlines())
         items_html.append(
             f"""
@@ -383,16 +378,13 @@ def render_invoice_html(order: dict[str, Any], settings: dict[str, str]) -> str:
               <td class="c">{esc(_fmt_qty(qty))}</td>
               <td class="c">{esc(str(item.get('unit') or ''))}</td>
               <td>{desc_html}</td>
-              <td{cls}>{esc(_fmt_money(disp_rate))}</td>
-              <td{cls}>{esc(_fmt_money(disp_amt))}</td>
+              <td{cls}>{esc(rate_txt)}</td>
+              <td{cls}>{esc(amt_txt)}</td>
             </tr>
             """
         )
 
-    preview_sub = round(preview_sub, 2)
-    preview_gst = round(preview_sub * (gst_rate / 100.0), 2)
-    preview_tot = round(preview_sub + preview_gst, 2)
-    tot_cls = ' class="ph"' if using_placeholder_totals else ''
+    tot_cls = ''
 
     addr_html = "<br>".join(esc(x) for x in str(order.get("customer_address") or "").splitlines())
     attn = str(order.get("customer_attn") or "").strip()
@@ -504,9 +496,9 @@ def render_invoice_html(order: dict[str, Any], settings: dict[str, str]) -> str:
       </div>
     </div>
     <table class="totals-table">
-      <tr><td>Sub Total</td><td{tot_cls}>{currency}{esc(_fmt_money(preview_sub if using_placeholder_totals else float(order.get("subtotal") or 0)))}</td></tr>
-      <tr><td>{esc(gst_label)}</td><td{tot_cls}>{currency}{esc(_fmt_money(preview_gst if using_placeholder_totals else float(order.get("gst_amount") or 0)))}</td></tr>
-      <tr><td>TOTAL</td><td{tot_cls}>{currency}{esc(_fmt_money(preview_tot if using_placeholder_totals else float(order.get("total_amount") or 0)))}</td></tr>
+      <tr><td>Sub Total</td><td{tot_cls}>{currency}{esc(_fmt_money(float(order.get("subtotal") or 0)))}</td></tr>
+      <tr><td>{esc(gst_label)}</td><td{tot_cls}>{currency}{esc(_fmt_money(float(order.get("gst_amount") or 0)))}</td></tr>
+      <tr><td>TOTAL</td><td{tot_cls}>{currency}{esc(_fmt_money(float(order.get("total_amount") or 0)))}</td></tr>
     </table>
   </div>
 

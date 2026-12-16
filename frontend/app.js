@@ -119,17 +119,6 @@ function renderAllViews() {
   renderActivity();
 }
 
-function computeSuggestedTotal(order) {
-  let sub = 0;
-  for (const it of order.line_items || []) {
-    const qty = Number(it.qty || 0);
-    const rate = Number(it.rate || 0) > 0 ? Number(it.rate) : Number(it.suggested_rate || 0);
-    sub += qty * rate;
-  }
-  const gst = Number(order.gst_rate ?? 9);
-  return Math.round(sub * (1 + gst / 100) * 100) / 100;
-}
-
 function renderOrdersTable() {
   const tbody = $("ordersTbody");
   if (!state.orders.length) {
@@ -142,12 +131,9 @@ function renderOrdersTable() {
       const code = o.do_no ? `DO-${esc(o.do_no)}` : `DO-#${o.id}`;
       const poLine = o.po_no ? `PO-${esc(o.po_no)}` : "No PO number";
       const hasAmount = Number(o.total_amount || 0) > 0;
-      const suggTotal = computeSuggestedTotal(o);
       const amtCell = hasAmount
         ? `<strong>${money(o.total_amount)}</strong>`
-        : suggTotal > 0
-        ? `<span class="amt-muted">${money(suggTotal)}</span>`
-        : `<span class="amt-muted">—</span>`;
+        : `<span class="amt-muted">-</span>`;
       const btnLabel = o.status === "pending" ? "Review" : "View";
 
       return `
@@ -380,7 +366,6 @@ $("btnAddRow").addEventListener("click", () => {
 
 function recalcTotals() {
   let subtotal = 0;
-  let suggSubtotal = 0;
   let hasMissingRate = false;
 
   $("editItemsBody")
@@ -388,18 +373,15 @@ function recalcTotals() {
     .forEach((tr) => {
       const qty = parseFloat(tr.querySelector(".li-qty").value || 0);
       const rawRate = tr.querySelector(".li-rate").value.trim();
-      const sugg = parseFloat(tr.dataset.suggestedRate || 0);
       if (rawRate === "") {
         hasMissingRate = true;
         tr.querySelector(".li-amt").value = "";
         tr.querySelector(".li-amt").placeholder = "-";
-        suggSubtotal += qty * sugg;
       } else {
         const rate = parseFloat(rawRate || 0);
         const amt = Math.round(qty * rate * 100) / 100;
         tr.querySelector(".li-amt").value = amt.toFixed(2);
         subtotal += amt;
-        suggSubtotal += amt;
       }
     });
 
@@ -408,12 +390,10 @@ function recalcTotals() {
   const gstEl = $("tGst");
   const totEl = $("tTotal");
 
-  if (hasMissingRate && subtotal === 0 && suggSubtotal > 0) {
-    const pGst = Math.round(suggSubtotal * (gstRate / 100) * 100) / 100;
-    const pTot = Math.round((suggSubtotal + pGst) * 100) / 100;
-    subEl.textContent = money(suggSubtotal);
-    gstEl.textContent = money(pGst);
-    totEl.textContent = money(pTot);
+  if (hasMissingRate && subtotal === 0) {
+    subEl.textContent = "-";
+    gstEl.textContent = "-";
+    totEl.textContent = "-";
     subEl.classList.add("ph-muted");
     gstEl.classList.add("ph-muted");
     totEl.classList.add("ph-muted");
@@ -517,14 +497,10 @@ $("btnApproveOrder").addEventListener("click", async () => {
   if (!state.activeOrder) return;
   const blankRates = Array.from($("editItemsBody").querySelectorAll(".li-rate")).filter((el) => el.value.trim() === "");
   if (blankRates.length) {
-    const suggOf = (el) => parseFloat(el.closest("tr").dataset.suggestedRate || 0);
-    const firstSugg = blankRates.map(suggOf).find((v) => v > 0);
-    if (firstSugg && confirm(`Unit rate is empty. Apply S$ ${firstSugg.toFixed(2)} for the invoice?`)) {
-      blankRates.forEach((el) => {
-        const v = suggOf(el);
-        if (v > 0) el.value = v.toFixed(2);
-      });
-      recalcTotals();
+    const n = blankRates.length;
+    if (!confirm(`Unit rate is empty for ${n} item${n > 1 ? "s" : ""}. Create the invoice without a rate for ${n > 1 ? "them" : "it"}?`)) {
+      blankRates[0].focus();
+      return;
     }
   }
 
