@@ -95,7 +95,27 @@ def upload_attachment(pdf_path: Path) -> dict[str, str]:
     return {"storeName": data["storeName"], "attachmentPath": data["attachmentPath"], "attachmentName": data.get("attachmentName", pdf_path.name)}
 
 
+def _token_rejected(exc: Exception) -> bool:
+    msg = str(exc)
+    return "Zoho API 401" in msg or "INVALID_OAUTHTOKEN" in msg
+
+
 def send_mail(from_addr: str, to_addr: str, subject: str, body_text: str, pdf_path: Path | None = None) -> dict[str, Any]:
+    """Send a mail; if Zoho rejects the cached access token, get a fresh one and try once more.
+
+    Zoho can invalidate an access token before it expires, for example when the same refresh token
+    is also used elsewhere (n8n, another copy of the portal) and older access tokens get dropped.
+    """
+    try:
+        return _send_mail_once(from_addr, to_addr, subject, body_text, pdf_path)
+    except RuntimeError as exc:
+        if not _token_rejected(exc):
+            raise
+        _token["value"], _token["expires"] = "", 0.0
+        return _send_mail_once(from_addr, to_addr, subject, body_text, pdf_path)
+
+
+def _send_mail_once(from_addr: str, to_addr: str, subject: str, body_text: str, pdf_path: Path | None = None) -> dict[str, Any]:
     payload: dict[str, Any] = {
         "fromAddress": from_addr,
         "toAddress": to_addr,
