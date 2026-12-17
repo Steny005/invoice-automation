@@ -314,7 +314,9 @@ function populateOrderModal(order) {
   const ci = notes.indexOf("Check items:");
   const warnEl = $("extractWarn");
   if (ci >= 0) {
-    warnEl.textContent = "⚠ " + notes.slice(ci);
+    // Show the item checks first, then any reader errors recorded before them (e.g. why Gemini failed).
+    const before = notes.slice(0, ci).trim();
+    warnEl.textContent = "⚠ " + notes.slice(ci) + (before ? `\nDetails: ${before}` : "");
     warnEl.hidden = false;
   } else {
     warnEl.textContent = "";

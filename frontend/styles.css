@@ -657,3 +657,4 @@ input::placeholder, textarea::placeholder { color: #94a3b8; }
   .clean-table td:nth-child(6) .row-actions { display: flex; width: 100%; }
   .clean-table td:nth-child(6) .row-actions .btn { flex: 1; width: auto; }
 }
+.warn-box { white-space: pre-line; word-break: break-word; }

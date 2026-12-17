@@ -260,7 +260,7 @@ def _extract_with_ocr_space(img: Image.Image, settings: dict[str, str]) -> dict[
         # No text model available or it failed: fall back to the rule-based parser.
         parsed = _parse_ocr_text_heuristic(text, settings)
         parsed["extraction_engine"] = "ocrspace+rules"
-        parsed["notes"] = f"Text model unavailable ({str(exc)[:100]}); rule-based parsing used"
+        parsed["notes"] = f"Text model unavailable ({str(exc)[:200]}); rule-based parsing used"
     parsed["raw_ocr_text"] = text
     parsed.setdefault("rotation_deg", 0)
     return parsed
@@ -689,7 +689,7 @@ def extract_delivery_order(file_path: Path) -> dict[str, Any]:
             try:
                 result = _extract_with_ocr_space(img, settings)
                 if last_error:
-                    result["notes"] = f"Earlier reader failed ({last_error[:100]}); OCR.space used"
+                    result["notes"] = (f"Earlier reader failed ({last_error[:200]}); OCR.space used. " + str(result.get("notes") or "")).strip()
             except Exception as exc:
                 last_error = (last_error + "; " if last_error else "") + str(exc)
 
