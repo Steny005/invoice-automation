@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -208,6 +209,11 @@ def get_settings() -> dict[str, str]:
         merged = dict(DEFAULT_SETTINGS)
         for r in rows:
             merged[r["key"]] = r["value"]
+        # The reader settings are copied into the database on first start, so a later .env
+        # change would never reach them. A value set in the environment always wins.
+        for key, env in (("openai_model", "OPENAI_MODEL"), ("ocr_provider", "OCR_PROVIDER")):
+            if os.getenv(env, "").strip():
+                merged[key] = os.getenv(env).strip()
         return merged
 
 
