@@ -483,7 +483,7 @@ function collectFormOrder() {
     customer_email: $("fCustomerEmail").value.trim(),
     gst_rate: parseFloat($("fGstRate").value || 9),
     rotation_deg: state.rotation,
-    notes: "",
+    notes: (state.activeOrder && state.activeOrder.notes) || "",
     line_items,
   };
 }
