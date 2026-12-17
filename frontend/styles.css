@@ -638,3 +638,15 @@ input::placeholder, textarea::placeholder { color: #94a3b8; }
   .items-edit-table td:nth-child(7) { justify-content: flex-end; }
   .items-edit-table td:nth-child(7) .btn { height: 34px; }
 }
+
+/* Extraction check warning (dropped / merged rows) */
+.warn-box {
+  background: #fffbeb;
+  border: 1px solid #fcd34d;
+  color: #92400e;
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+.warn-box[hidden] { display: none; }

@@ -293,6 +293,16 @@ function populateOrderModal(order) {
   $("fGstRate").value = order.gst_rate ?? 9;
 
   renderLineItemRows(order.line_items || []);
+  const notes = String(order.notes || "");
+  const ci = notes.indexOf("Check items:");
+  const warnEl = $("extractWarn");
+  if (ci >= 0) {
+    warnEl.textContent = "⚠ " + notes.slice(ci);
+    warnEl.hidden = false;
+  } else {
+    warnEl.textContent = "";
+    warnEl.hidden = true;
+  }
   recalcTotals();
 
   const isPdf = (order.image_path || "").toLowerCase().endsWith(".pdf");

@@ -71,7 +71,7 @@ def _pdf_to_pil(file_path: Path) -> tuple[Image.Image, str]:
 
     doc = pdfium.PdfDocument(str(file_path))
     page = doc[0]
-    bitmap = page.render(scale=2.2)
+    bitmap = page.render(scale=3.0)  # ~216 DPI: keeps small table text and item numbers crisp
     pil_img = bitmap.to_pil()
     return pil_img, extracted_text
 
@@ -109,7 +109,7 @@ def _extract_with_openai(img: Image.Image, settings: dict[str, str]) -> dict[str
     if not api_key:
         raise RuntimeError("OPENAI_API_KEY not configured")
 
-    b64 = _pil_to_base64_jpeg(img)
+    b64 = _pil_to_base64_jpeg(img, max_dim=int(os.getenv("VISION_IMAGE_MAX_PX", "2000")))
     # Per-call limit: a hung free-tier model should hand over to the next model quickly.
     client = OpenAI(api_key=api_key, timeout=float(os.getenv("VISION_TIMEOUT", "25")), max_retries=0)
     model = settings.get("openai_model") or "gpt-4o-mini"
@@ -750,4 +750,41 @@ def extract_delivery_order(file_path: Path) -> dict[str, Any]:
                 ],
             }
 
-    return _enrich_with_directory_and_rates(result, settings)
+    result = _enrich_with_directory_and_rates(result, settings)
+    warnings = check_line_items(result)
+    if warnings:
+        result["notes"] = (str(result.get("notes") or "") + " " + ITEM_CHECK_PREFIX + " " + " ".join(warnings)).strip()
+    return result
+
+
+ITEM_CHECK_PREFIX = "Check items:"
+_PRICE_TAIL = re.compile(r"\d[\d,]*\.\d{2}\s+\d[\d,]*\.\d{2}\s*$", re.M)
+
+
+def check_line_items(data: dict[str, Any]) -> list[str]:
+    """Rule checks after extraction, so a dropped or merged row is flagged instead of silently invoiced."""
+    items = [i for i in data.get("line_items") or [] if isinstance(i, dict)]
+    warnings: list[str] = []
+    nums = []
+    for it in items:
+        m = re.match(r"\s*(\d+)\s*$", str(it.get("item_no") or ""))
+        nums.append(int(m.group(1)) if m else None)
+    if items and all(n is not None for n in nums):
+        if nums != list(range(1, len(nums) + 1)):
+            missing = sorted(set(range(1, max(nums) + 1)) - set(nums))
+            warnings.append(
+                f"item numbers read as {', '.join(map(str, nums))}"
+                + (f" (missing {', '.join(map(str, missing))})" if missing else "")
+                + "; a row may have been dropped or merged."
+            )
+    for idx, it in enumerate(items, start=1):
+        if not str(it.get("description") or "").strip():
+            warnings.append(f"row {idx} has no description.")
+        elif _PRICE_TAIL.search(str(it.get("description"))):
+            warnings.append(f"row {idx} description contains prices; rate/amount may be in the wrong field.")
+        if float(it.get("qty") or 0) <= 0:
+            warnings.append(f"row {idx} has no quantity.")
+    engine = str(data.get("extraction_engine") or "")
+    if engine and not engine.startswith(("openai:", "anthropic:")):
+        warnings.append(f"read by the backup text reader ({engine}); compare items with the original.")
+    return warnings
