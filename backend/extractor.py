@@ -233,7 +233,7 @@ def _extract_with_text_llm(text: str, settings: dict[str, str]) -> dict[str, Any
             base_url=os.getenv("GROQ_BASE_URL", "https://api.groq.com/openai/v1"),
             timeout=float(os.getenv("OPENAI_TIMEOUT", "90")),
         )
-        model = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile")
+        model = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
         engine = f"ocrspace+groq:{model}"
     else:
         api_key = os.getenv("OPENAI_API_KEY", "").strip()
