@@ -51,6 +51,16 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+@app.middleware("http")
+async def no_stale_frontend(request, call_next):
+    """Make browsers re-check the page, JS and CSS on every load, so a deploy shows up at once."""
+    response = await call_next(request)
+    path = request.url.path
+    if path == "/" or path.startswith("/static/"):
+        response.headers["Cache-Control"] = "no-cache"
+    return response
+
+
 if not IS_VERCEL:
     app.mount("/uploads", StaticFiles(directory=str(UPLOAD_DIR)), name="uploads")
     app.mount("/invoices", StaticFiles(directory=str(INVOICE_DIR)), name="invoices")

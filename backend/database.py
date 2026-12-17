@@ -464,6 +464,8 @@ def mark_order_rejected(order_id: int, reason: str) -> dict[str, Any] | None:
 
 def delete_order(order_id: int) -> bool:
     with get_conn() as conn:
+        # SQLite does not enforce ON DELETE CASCADE unless foreign keys are switched on, so clear items here.
+        conn.execute("DELETE FROM line_items WHERE order_id = ?", (order_id,))
         cur = conn.execute("DELETE FROM orders WHERE id = ?", (order_id,))
         return cur.rowcount > 0
 

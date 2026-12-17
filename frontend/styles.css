@@ -650,3 +650,10 @@ input::placeholder, textarea::placeholder { color: #94a3b8; }
   line-height: 1.4;
 }
 .warn-box[hidden] { display: none; }
+
+/* Review + Delete buttons in order rows */
+.row-actions { display: inline-flex; gap: 6px; justify-content: flex-end; }
+@media (max-width: 600px) {
+  .clean-table td:nth-child(6) .row-actions { display: flex; width: 100%; }
+  .clean-table td:nth-child(6) .row-actions .btn { flex: 1; width: auto; }
+}

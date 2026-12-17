@@ -149,12 +149,29 @@ function renderOrdersTable() {
           <td>${esc(fmtDatePretty(o.order_date))}</td>
           <td>${amtCell}</td>
           <td>${statusPill(o.status)}</td>
-          <td class="right"><button class="btn btn-xs btn-outline" onclick="openReview(${o.id})">${btnLabel}</button></td>
+          <td class="right"><div class="row-actions">
+            <button class="btn btn-xs btn-outline" onclick="openReview(${o.id})">${btnLabel}</button>
+            <button class="btn btn-xs btn-danger-outline" onclick="deleteOrder(${o.id})" title="Delete this order">Delete</button>
+          </div></td>
         </tr>
       `;
     })
     .join("");
 }
+
+window.deleteOrder = async (orderId) => {
+  const o = state.orders.find((x) => x.id === orderId) || {};
+  const label = o.do_no ? `DO-${o.do_no}` : `order #${orderId}`;
+  const who = o.customer_name ? ` (${o.customer_name})` : "";
+  if (!confirm(`Delete ${label}${who}? This removes the order and its items and cannot be undone.`)) return;
+  try {
+    await api(`/api/orders/${orderId}`, { method: "DELETE" });
+    toast(`${label} deleted`, "success");
+    await refreshDashboard();
+  } catch (err) {
+    toast(`Delete failed: ${err.message}`, "error");
+  }
+};
 
 function renderInvoicesTable() {
   const tbody = $("invoicesTbody");
