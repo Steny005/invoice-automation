@@ -310,21 +310,17 @@ function populateOrderModal(order) {
   $("fGstRate").value = order.gst_rate ?? 9;
 
   renderLineItemRows(order.line_items || []);
+  // Show only the plain-language item checks; reader names and error details stay internal.
   const notes = String(order.notes || "");
   const ci = notes.indexOf("Check items:");
   const warnEl = $("extractWarn");
   if (ci >= 0) {
-    // Show the item checks first, then any reader errors recorded before them (e.g. why Gemini failed).
-    const before = notes.slice(0, ci).trim();
-    warnEl.textContent = "⚠ " + notes.slice(ci) + (before ? `\nDetails: ${before}` : "");
+    warnEl.textContent = "⚠ " + notes.slice(ci).replace(/^Check items:\s*/, "Please check the items: ");
     warnEl.hidden = false;
   } else {
     warnEl.textContent = "";
     warnEl.hidden = true;
   }
-  // Which reader produced this order (e.g. "openai:gemini-3.1-flash-lite" = vision model).
-  const engine = String(order.extraction_engine || "");
-  $("extractEngine").textContent = engine ? `Read by: ${engine}${order.created_at ? " · " + order.created_at.slice(0, 16).replace("T", " ") + " UTC" : ""}` : "";
   recalcTotals();
 
   const isPdf = (order.image_path || "").toLowerCase().endsWith(".pdf");

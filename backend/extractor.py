@@ -786,5 +786,5 @@ def check_line_items(data: dict[str, Any]) -> list[str]:
             warnings.append(f"row {idx} has no quantity.")
     engine = str(data.get("extraction_engine") or "")
     if engine and not engine.startswith(("openai:", "anthropic:")):
-        warnings.append(f"read by the backup text reader ({engine}); compare items with the original.")
+        warnings.append("compare them with the original delivery order before approving.")
     return warnings
