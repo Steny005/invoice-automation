@@ -19,7 +19,7 @@ from . import database as db
 from .blob_storage import get_bytes as get_blob_bytes, put_bytes as put_blob_bytes
 from .config import DATABASE_URL, DEMO_MODE, FRONTEND_DIR, INVOICE_DIR, IS_VERCEL, SAMPLES_DIR, UPLOAD_DIR
 from .email_service import poll_imap_inbox, send_invoice_email
-from .extractor import _enrich_with_directory_and_rates, extract_delivery_order, tesseract_available
+from .extractor import ITEM_CHECK_PREFIX, _enrich_with_directory_and_rates, check_line_items, extract_delivery_order, tesseract_available
 from .models import (
     ApproveRequest,
     CustomerIn,
@@ -342,6 +342,9 @@ async def ingest_do(
         notes.append(f"Currency on DO: {currency}.")
     if problems:
         notes.append("Auto-extraction problem: " + "; ".join(problems) + " Please check the attachment and fill in the order.")
+    item_warnings = check_line_items({**data, "extraction_engine": "n8n:ocr.space+groq"})
+    if item_warnings:
+        notes.append(ITEM_CHECK_PREFIX + " " + " ".join(item_warnings))
 
     data.update(
         {

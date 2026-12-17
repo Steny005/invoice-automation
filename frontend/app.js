@@ -303,6 +303,9 @@ function populateOrderModal(order) {
     warnEl.textContent = "";
     warnEl.hidden = true;
   }
+  // Which reader produced this order (e.g. "openai:gemini-3.1-flash-lite" = vision model).
+  const engine = String(order.extraction_engine || "");
+  $("extractEngine").textContent = engine ? `Read by: ${engine}${order.created_at ? " · " + order.created_at.slice(0, 16).replace("T", " ") + " UTC" : ""}` : "";
   recalcTotals();
 
   const isPdf = (order.image_path || "").toLowerCase().endsWith(".pdf");
